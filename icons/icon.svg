@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="소소 가계부">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0f9d74"/>
+      <stop offset="1" stop-color="#34cda8"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="119" fill="url(#bg)"/>
+  <g transform="rotate(-14 256 256)">
+    <rect x="160" y="139" width="200" height="96" rx="22" fill="#ffffff" opacity=".93"/>
+    <rect x="160" y="185" width="200" height="9" fill="#b4eada"/>
+  </g>
+  <rect x="101" y="208" width="310" height="187" rx="45" fill="#ffffff"/>
+  <rect x="101" y="261" width="310" height="23" rx="8" fill="#0f9d74"/>
+  <circle cx="324" cy="335" r="23" fill="#0f9d74"/>
+</svg>

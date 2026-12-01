@@ -1,0 +1,40 @@
+{
+  "name": "소소 가계부",
+  "short_name": "소소 가계부",
+  "description": "영수증 사진 한 장으로 식비·생필품을 나눠 자동 입력하는 개인용 민트 가계부. 고정지출 예상 vs 실지출, 무지출 Day 캘린더, 연간 통계, 통장 쪼개기까지.",
+  "lang": "ko-KR",
+  "dir": "ltr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait-primary",
+  "background_color": "#f1faf6",
+  "theme_color": "#0f9d74",
+  "categories": ["finance", "productivity"],
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

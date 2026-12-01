@@ -1,0 +1,790 @@
+/*!
+ * soso-ledger · core.js
+ * 소소 가계부의 계산 로직만 모은 파일. DOM에 의존하지 않아 테스트(quickjs/브라우저)에서 그대로 씁니다.
+ */
+(function (root, factory) {
+  var api = factory();
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  root.SosoCore = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  var VERSION = 1;
+  var THEMES = ['mint', 'gray', 'pink'];
+
+  var EXPENSE_CATEGORIES = [
+    '식비', '생필품', '교통', '주거·공과금', '통신', '교육', '의료',
+    '보험', '여가', '의류·미용', '경조사', '자녀', '저축', '기타'
+  ];
+  var INCOME_CATEGORIES = ['급여', '부수입', '이자', '기타수입'];
+  var FIXED_CATEGORY = '고정지출';
+
+  /* ---------------------------------------------------------------- 숫자/날짜 */
+  function num(v) {
+    if (typeof v === 'number') return isFinite(v) ? v : 0;
+    if (v === null || v === undefined) return 0;
+    var n = Number(String(v).replace(/[,\s원₩]/g, ''));
+    return isFinite(n) ? n : 0;
+  }
+
+  function round(n) { return Math.round(num(n)); }
+
+  function won(n) {
+    var v = round(n);
+    var neg = v < 0;
+    var s = String(Math.abs(v)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return (neg ? '-' : '') + s;
+  }
+
+  function wonUnit(n) { return won(n) + '원'; }
+
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+
+  function ymKey(year, month) { return String(year) + '-' + pad2(month); }
+
+  function parseYM(key) {
+    var parts = String(key || '').split('-');
+    return { year: Number(parts[0]) || 1970, month: Number(parts[1]) || 1 };
+  }
+
+  function isYM(key) { return /^\d{4}-(0[1-9]|1[0-2])$/.test(String(key || '')); }
+
+  function daysInMonth(key) {
+    var p = parseYM(key);
+    return new Date(p.year, p.month, 0).getDate();
+  }
+
+  function addMonths(key, delta) {
+    var p = parseYM(key);
+    var idx = p.year * 12 + (p.month - 1) + num(delta);
+    return ymKey(Math.floor(idx / 12), (idx % 12) + 1);
+  }
+
+  function dateStr(key, day) { return key + '-' + pad2(day); }
+
+  function weekdayOf(key, day) {
+    var p = parseYM(key);
+    return new Date(p.year, p.month - 1, day).getDay(); // 0=일
+  }
+
+  function todayStr(d) {
+    var t = d || new Date();
+    return t.getFullYear() + '-' + pad2(t.getMonth() + 1) + '-' + pad2(t.getDate());
+  }
+
+  var uidSeq = 0;
+  function uid(prefix) {
+    uidSeq += 1;
+    return (prefix || 'id') + '-' + Date.now().toString(36) + '-' + uidSeq.toString(36);
+  }
+
+  /* ---------------------------------------------------------------- 정규화 */
+  function defaultSettings() {
+    return {
+      geminiKey: '',
+      aiProvider: 'gemini',
+      geminiModel: 'gemini-2.5-flash',
+      ollamaUrl: 'http://localhost:11434',
+      ollamaModel: 'qwen2.5vl:7b',
+      defaultMethod: '국민카드',
+      defaultSalary: 0
+    };
+  }
+
+  function normalizeItem(it, gi, ii) {
+    var o = it || {};
+    var expected = num(o.expected);
+    var actual = num(o.actual);
+    var category = o.category || (o.kind === 'saving' ? '저축' : FIXED_CATEGORY);
+    return {
+      id: o.id || 'item-' + gi + '-' + ii,
+      name: String(o.name || '항목'),
+      expected: expected,
+      actual: actual,
+      category: category,
+      kind: o.kind === 'saving' ? 'saving' : 'fixed',
+      day: num(o.day) || 0,
+      method: o.method || ''
+    };
+  }
+
+  function normalizeGroup(g, gi) {
+    var o = g || {};
+    var items = (Array.isArray(o.items) ? o.items : []).map(function (it, ii) {
+      return normalizeItem(it, gi, ii);
+    });
+    return {
+      id: o.id || 'group-' + gi,
+      name: String(o.name || '그룹'),
+      items: items
+    };
+  }
+
+  function normalizeTx(t, i) {
+    var o = t || {};
+    var type = o.type === 'income' ? 'income' : 'expense';
+    return {
+      id: o.id || 'tx-' + i,
+      date: String(o.date || '').slice(0, 10),
+      type: type,
+      category: o.category || (type === 'income' ? '기타수입' : '기타'),
+      memo: String(o.memo || ''),
+      amount: Math.abs(num(o.amount)),
+      method: o.method || '',
+      source: o.source || 'manual'
+    };
+  }
+
+  function normalizeAssets(a) {
+    var o = a || {};
+    return {
+      deposit: num(o.deposit),
+      savings: num(o.savings),
+      invest: num(o.invest),
+      debt: num(o.debt)
+    };
+  }
+
+  function normalizeMonth(key, m) {
+    var o = m || {};
+    var ym = isYM(o.ym) ? o.ym : (isYM(key) ? key : ymKey(parseYM(key).year, parseYM(key).month));
+    return {
+      ym: ym,
+      salary: num(o.salary),
+      fixedGroups: (Array.isArray(o.fixedGroups) ? o.fixedGroups : []).map(normalizeGroup),
+      txs: (Array.isArray(o.txs) ? o.txs : []).map(normalizeTx),
+      assets: normalizeAssets(o.assets)
+    };
+  }
+
+  function normalizeState(raw) {
+    var s = (raw && typeof raw === 'object') ? raw : {};
+    var out = {
+      version: VERSION,
+      theme: THEMES.indexOf(s.theme) >= 0 ? s.theme : 'mint',
+      settings: Object.assign(defaultSettings(), s.settings || {}),
+      months: {},
+      accounts: []
+    };
+    var months = s.months || {};
+    Object.keys(months).forEach(function (k) {
+      out.months[k] = normalizeMonth(k, months[k]);
+    });
+    out.accounts = (Array.isArray(s.accounts) ? s.accounts : []).map(function (a, i) {
+      var o = a || {};
+      return {
+        id: o.id || 'acc-' + i,
+        name: String(o.name || '통장'),
+        opening: num(o.opening),
+        color: o.color || '',
+        entries: (Array.isArray(o.entries) ? o.entries : []).map(function (e, ei) {
+          return {
+            id: e.id || 'entry-' + i + '-' + ei,
+            date: String(e.date || '').slice(0, 10),
+            memo: String(e.memo || ''),
+            amount: num(e.amount)
+          };
+        })
+      };
+    });
+    return out;
+  }
+
+  function emptyMonth(key, salary) {
+    return normalizeMonth(key, { ym: key, salary: salary || 0 });
+  }
+
+  /* ---------------------------------------------------------------- 고정지출 */
+  function fixedTotals(month) {
+    var m = month || {};
+    var groups = (m.fixedGroups || []).map(function (g) {
+      var items = (g.items || []).map(function (it) {
+        var expected = num(it.expected);
+        var actual = num(it.actual);
+        return {
+          id: it.id,
+          name: it.name,
+          expected: expected,
+          actual: actual,
+          category: it.category || FIXED_CATEGORY,
+          kind: it.kind === 'saving' ? 'saving' : 'fixed',
+          day: num(it.day),
+          /* 예상이 0(미정)이면 초과 판정하지 않음 */
+          over: expected > 0 && actual > expected,
+          diff: expected - actual
+        };
+      });
+      var expectedSum = items.reduce(function (s, i) { return s + i.expected; }, 0);
+      var actualSum = items.reduce(function (s, i) { return s + i.actual; }, 0);
+      return {
+        id: g.id,
+        name: g.name,
+        items: items,
+        expected: expectedSum,
+        actual: actualSum,
+        diff: expectedSum - actualSum,
+        over: expectedSum > 0 && actualSum > expectedSum,
+        count: items.length,
+        overCount: items.filter(function (i) { return i.over; }).length
+      };
+    });
+
+    var expected = groups.reduce(function (s, g) { return s + g.expected; }, 0);
+    var actual = groups.reduce(function (s, g) { return s + g.actual; }, 0);
+    var salary = num(m.salary);
+    return {
+      groups: groups,
+      expected: expected,
+      actual: actual,
+      diff: expected - actual,
+      over: expected > 0 && actual > expected,
+      salary: salary,
+      ratio: salary > 0 ? (actual / salary) * 100 : 0,
+      remaining: salary - actual,
+      overCount: groups.reduce(function (s, g) { return s + g.overCount; }, 0),
+      itemCount: groups.reduce(function (s, g) { return s + g.count; }, 0)
+    };
+  }
+
+  function savingTotal(month) {
+    var m = month || {};
+    var sum = 0;
+    (m.fixedGroups || []).forEach(function (g) {
+      (g.items || []).forEach(function (it) {
+        if (it.kind === 'saving' || it.category === '저축') sum += num(it.actual);
+      });
+    });
+    (m.txs || []).forEach(function (t) {
+      if (t.type !== 'income' && t.category === '저축') sum += num(t.amount);
+    });
+    return sum;
+  }
+
+  /* ---------------------------------------------------------------- 월 요약 */
+  function monthSummary(month) {
+    var m = month || {};
+    var txs = m.txs || [];
+    var totalIncome = txs.reduce(function (s, t) {
+      return s + (t.type === 'income' ? num(t.amount) : 0);
+    }, 0);
+    var variableExpense = txs.reduce(function (s, t) {
+      return s + (t.type === 'income' ? 0 : num(t.amount));
+    }, 0);
+    var fixed = fixedTotals(m);
+    var salary = num(m.salary) || totalIncome;
+    var totalExpense = fixed.actual + variableExpense;
+    var income = totalIncome || salary;
+    return {
+      ym: m.ym,
+      salary: salary,
+      totalIncome: income,
+      savedIncome: totalIncome,
+      fixedExpected: fixed.expected,
+      fixedActual: fixed.actual,
+      variableExpense: variableExpense,
+      totalExpense: totalExpense,
+      saving: savingTotal(m),
+      fixedRatio: salary > 0 ? (fixed.actual / salary) * 100 : 0,
+      remaining: salary - fixed.actual,
+      net: income - totalExpense,
+      assets: normalizeAssets(m.assets),
+      netWorth: netWorth(m.assets)
+    };
+  }
+
+  function categoryBreakdown(month) {
+    var m = month || {};
+    var map = {};
+    function add(cat, amt) {
+      if (!amt) return;
+      map[cat] = (map[cat] || 0) + amt;
+    }
+    var fixed = fixedTotals(m);
+    fixed.groups.forEach(function (g) {
+      g.items.forEach(function (it) {
+        if (!it.actual) return;
+        add(it.kind === 'saving' || it.category === '저축' ? '저축' : FIXED_CATEGORY, it.actual);
+      });
+    });
+    (m.txs || []).forEach(function (t) {
+      if (t.type === 'income') return;
+      add(t.category || '기타', num(t.amount));
+    });
+    var total = Object.keys(map).reduce(function (s, k) { return s + map[k]; }, 0);
+    return Object.keys(map).map(function (k) {
+      return { category: k, amount: map[k], pct: total > 0 ? (map[k] / total) * 100 : 0 };
+    }).sort(function (a, b) { return b.amount - a.amount; });
+  }
+
+  /* ---------------------------------------------------------------- 캘린더 */
+  function calendarMonth(month, opts) {
+    var o = opts || {};
+    var m = month || {};
+    var ym = m.ym || o.ym || '1970-01';
+    var total = daysInMonth(ym);
+    var today = o.today || null;
+    var fixedByDay = {};
+    var undated = 0;
+
+    (m.fixedGroups || []).forEach(function (g) {
+      (g.items || []).forEach(function (it) {
+        var amt = num(it.actual);
+        if (!amt) return;
+        var d = num(it.day);
+        if (d >= 1 && d <= total) fixedByDay[d] = (fixedByDay[d] || 0) + amt;
+        else undated += amt;
+      });
+    });
+    if (undated) fixedByDay[1] = (fixedByDay[1] || 0) + undated;
+
+    var txByDay = {};
+    (m.txs || []).forEach(function (t) {
+      var d = Number(String(t.date || '').slice(8, 10));
+      if (!d) return;
+      var key = d;
+      if (!txByDay[key]) txByDay[key] = { income: 0, variable: 0, txs: [] };
+      if (t.type === 'income') txByDay[key].income += num(t.amount);
+      else txByDay[key].variable += num(t.amount);
+      txByDay[key].txs.push(t);
+    });
+
+    var days = [];
+    for (var d = 1; d <= total; d++) {
+      var date = dateStr(ym, d);
+      var bucket = txByDay[d] || { income: 0, variable: 0, txs: [] };
+      var fixed = fixedByDay[d] || 0;
+      var expense = fixed + bucket.variable;
+      var future = today ? date > today : false;
+      days.push({
+        day: d,
+        date: date,
+        weekday: weekdayOf(ym, d),
+        income: bucket.income,
+        fixed: fixed,
+        variable: bucket.variable,
+        expense: expense,
+        noSpend: expense === 0 && !future,
+        future: future,
+        txs: bucket.txs
+      });
+    }
+    return days;
+  }
+
+  function noSpendDays(month, opts) {
+    return calendarMonth(month, opts).filter(function (d) { return d.noSpend; }).map(function (d) { return d.day; });
+  }
+
+  /* ---------------------------------------------------------------- 연간 집계 */
+  function annualSummary(year, months) {
+    var rows = [];
+    var catMap = {};
+    var totals = { income: 0, expense: 0, fixed: 0, variable: 0, saving: 0, net: 0, fixedRatio: 0 };
+    for (var mo = 1; mo <= 12; mo++) {
+      var key = ymKey(year, mo);
+      var month = months && months[key];
+      var row = { ym: key, month: mo, income: 0, expense: 0, fixed: 0, variable: 0, saving: 0, net: 0 };
+      if (month) {
+        var s = monthSummary(month);
+        row.income = s.totalIncome;
+        row.expense = s.totalExpense;
+        row.fixed = s.fixedActual;
+        row.variable = s.variableExpense;
+        row.saving = s.saving;
+        row.net = s.totalIncome - s.totalExpense;
+        categoryBreakdown(month).forEach(function (c) {
+          catMap[c.category] = (catMap[c.category] || 0) + c.amount;
+        });
+      }
+      rows.push(row);
+      totals.income += row.income;
+      totals.expense += row.expense;
+      totals.fixed += row.fixed;
+      totals.variable += row.variable;
+      totals.saving += row.saving;
+      totals.net += row.net;
+    }
+    totals.fixedRatio = totals.income > 0 ? (totals.fixed / totals.income) * 100 : 0;
+    var catTotal = Object.keys(catMap).reduce(function (s, k) { return s + catMap[k]; }, 0);
+    var categories = Object.keys(catMap).map(function (k) {
+      return { category: k, amount: catMap[k], pct: catTotal > 0 ? (catMap[k] / catTotal) * 100 : 0 };
+    }).sort(function (a, b) { return b.amount - a.amount; });
+    return { year: year, rows: rows, totals: totals, categories: categories, catTotal: catTotal };
+  }
+
+  /* ---------------------------------------------------------------- 예비비·자산 */
+  function accountBalance(acc) {
+    var a = acc || {};
+    var opening = num(a.opening);
+    return (a.entries || []).reduce(function (s, e) { return s + num(e.amount); }, opening);
+  }
+
+  function accountsTotal(accounts) {
+    return (accounts || []).reduce(function (s, a) { return s + accountBalance(a); }, 0);
+  }
+
+  function accountSeries(acc) {
+    var a = acc || {};
+    var entries = (a.entries || []).slice().sort(function (x, y) {
+      return String(x.date).localeCompare(String(y.date));
+    });
+    var bal = num(a.opening);
+    var series = [{ date: '', balance: bal }];
+    entries.forEach(function (e) {
+      bal += num(e.amount);
+      series.push({ date: e.date, balance: bal, memo: e.memo });
+    });
+    return series;
+  }
+
+  function netWorth(assets) {
+    var a = normalizeAssets(assets);
+    return a.deposit + a.savings + a.invest - a.debt;
+  }
+
+  function assetSeries(year, months) {
+    var out = [];
+    for (var mo = 1; mo <= 12; mo++) {
+      var key = ymKey(year, mo);
+      var month = months && months[key];
+      out.push({ ym: key, month: mo, netWorth: month ? netWorth(month.assets) : 0, has: !!month });
+    }
+    return out;
+  }
+
+  /* ---------------------------------------------------------------- 영수증 분할 */
+  function groupReceiptItems(items) {
+    var map = {};
+    var order = [];
+    (items || []).forEach(function (it) {
+      var cat = (it && it.category) || '기타';
+      if (!map[cat]) { map[cat] = { category: cat, amount: 0, count: 0, names: [] }; order.push(cat); }
+      map[cat].amount += num(it && it.amount);
+      map[cat].count += 1;
+      if (it && it.name) map[cat].names.push(String(it.name));
+    });
+    return order.map(function (c) { return map[c]; }).filter(function (g) { return g.amount !== 0; })
+      .sort(function (a, b) { return b.amount - a.amount; });
+  }
+
+  function receiptCheck(items, expectedTotal) {
+    var list = items || [];
+    var sum = list.reduce(function (s, i) { return s + num(i && i.amount); }, 0);
+    var expected = num(expectedTotal);
+    var diff = expected > 0 ? sum - expected : 0;
+    var count = list.filter(function (i) { return num(i && i.amount) > 0; }).length;
+    return {
+      sum: sum,
+      expected: expected,
+      diff: diff,
+      ok: expected > 0 ? Math.abs(diff) < 1 : sum > 0,
+      count: count
+    };
+  }
+
+  function addReceiptRows(month, opts) {
+    var o = opts || {};
+    var base = normalizeMonth(o.ym || (month && month.ym), month);
+    var date = o.date || (base.ym + '-01');
+    var rows = (o.rows || []).filter(function (r) { return num(r && r.amount) > 0; });
+    var method = o.method || '';
+    var memoPrefix = o.memo || '';
+    var newTxs = rows.map(function (r, i) {
+      var memo = r.memo || r.name || '';
+      return {
+        id: uid('tx'),
+        date: date,
+        type: 'expense',
+        category: r.category || '기타',
+        memo: memoPrefix ? (memoPrefix + ' ' + memo).trim() : memo,
+        amount: Math.abs(num(r.amount)),
+        method: method,
+        source: 'receipt',
+        seq: i
+      };
+    });
+    return Object.assign({}, base, { txs: base.txs.concat(newTxs) });
+  }
+
+  function applyReceiptSplit(month, opts) {
+    /* 품목 리스트를 카테고리별로 합쳐서 저장 (영수증 1장 → 2~3줄) */
+    var o = opts || {};
+    var groups = groupReceiptItems(o.items);
+    var rows = groups.map(function (g) {
+      return { category: g.category, amount: g.amount, memo: g.names.join(', ') };
+    });
+    return { month: addReceiptRows(month, Object.assign({}, o, { rows: rows })), rows: rows };
+  }
+
+  /* ---------------------------------------------------------------- 지난달 복사 */
+  function copyFixedStructure(prevMonth, targetMonth, mode) {
+    var target = normalizeMonth((targetMonth && targetMonth.ym) || '', targetMonth);
+    var groups = ((prevMonth && prevMonth.fixedGroups) || []).map(function (g, gi) {
+      return {
+        id: 'copy-' + uid(g.id || ('g' + gi)),
+        name: g.name,
+        items: (g.items || []).map(function (it, ii) {
+          return {
+            id: 'copy-item-' + gi + '-' + ii + '-' + uidSeq,
+            name: it.name,
+            expected: num(it.expected),
+            actual: 0,
+            category: it.category || FIXED_CATEGORY,
+            kind: it.kind === 'saving' ? 'saving' : 'fixed',
+            day: num(it.day),
+            method: it.method || ''
+          };
+        })
+      };
+    });
+    var base = mode === 'merge' ? target.fixedGroups : [];
+    return Object.assign({}, target, { fixedGroups: base.concat(groups) });
+  }
+
+  /* ---------------------------------------------------------------- 샘플 데이터 */
+  /* 나영님 고정지출 표의 '항목 구조'를 기본 템플릿으로 옮기되,
+     실제 금액은 예시용으로 1,000원 단위 반올림한 값입니다(민감정보·계좌번호 없음). */
+  var SAMPLE_GROUPS = [
+    {
+      name: '국민카드', items: [
+        ['애플 빨간펜', 461000, 461000, '교육', 'fixed', 1],
+        ['폰3+TV+인터넷', 270000, 273000, '통신', 'fixed', 4],
+        ['정수기', 20000, 10000, '주거·공과금', 'fixed', 10],
+        ['보험(애플+여보메리츠)', 213000, 213000, '보험', 'fixed', 1],
+        ['전기+가스', 400000, 262000, '주거·공과금', 'fixed', 15],
+        ['쏘렌토 KIA 어플', 6000, 6000, '교통', 'fixed', 5]
+      ]
+    },
+    {
+      name: '현대카드', items: [
+        ['현대 심상당', 0, 29000, '의료', 'fixed', 12],
+        ['여보 약값+병원비', 11000, 132000, '의료', 'fixed', 12],
+        ['월간 과자팩', 11000, 132000, '식비', 'fixed', 20]
+      ]
+    },
+    {
+      name: '롯데카드', items: [
+        ['다온이 침대+책', 70000, 61000, '교육', 'fixed', 3],
+        ['다온이 옷+지훈이 후드', 76000, 76000, '의류·미용', 'fixed', 3],
+        ['교원', 50000, 50000, '교육', 'fixed', 3]
+      ]
+    },
+    {
+      name: '신한카드', items: [
+        ['임대료', 150000, 150000, '주거·공과금', 'fixed', 3],
+        ['다온이 방과후', 120000, 40000, '교육', 'fixed', 3],
+        ['넷플릭스', 22000, 17000, '여가', 'fixed', 3],
+        ['디즈니+', 7000, 7000, '여가', 'fixed', 3],
+        ['쿠팡 멤버십', 8000, 5000, '여가', 'fixed', 3],
+        ['카카오모빌리티', 6000, 6000, '교통', 'fixed', 3]
+      ]
+    },
+    {
+      name: '국민은행·보험대출', items: [
+        ['국민은행 자동이체', 590000, 590000, '주거·공과금', 'fixed', 25],
+        ['보험대출', 180000, 180000, '보험', 'fixed', 25],
+        ['우체국보험', 175000, 175000, '보험', 'fixed', 25],
+        ['삼성보험', 150000, 150000, '보험', 'fixed', 25],
+        ['지훈이 방과후', 120000, 120000, '교육', 'fixed', 25]
+      ]
+    },
+    {
+      name: '농협7020', items: [
+        ['다온이 체육관리', 170000, 170000, '교육', 'fixed', 26],
+        ['다온이 미술학원비', 150000, 150000, '교육', 'fixed', 26]
+      ]
+    },
+    {
+      name: '나영국민', items: [
+        ['지훈이 학원비', 320000, 150000, '교육', 'fixed', 26]
+      ]
+    },
+    {
+      name: '주유·관리비·모임비·저축', items: [
+        ['주유', 100000, 98000, '교통', 'fixed', 6],
+        ['관리비', 100000, 100000, '주거·공과금', 'fixed', 5],
+        ['여행모임비', 50000, 50000, '여가', 'fixed', 8],
+        ['내모임', 10000, 10000, '여가', 'fixed', 8],
+        ['저축', 600000, 600000, '저축', 'saving', 25]
+      ]
+    },
+    {
+      name: '용돈·경조사·미용·청년도약·학자금', items: [
+        ['여보 용돈', 100000, 100000, '기타', 'fixed', 25],
+        ['내 용돈', 70000, 70000, '기타', 'fixed', 25],
+        ['지훈이 용돈', 43000, 43000, '기타', 'fixed', 25],
+        ['다온이 용돈', 17000, 17000, '기타', 'fixed', 25],
+        ['경조사+여행', 250000, 250000, '경조사', 'fixed', 15],
+        ['미용', 50000, 50000, '의류·미용', 'fixed', 20],
+        ['청년도약계좌', 500000, 500000, '저축', 'saving', 25],
+        ['학자금 대출', 30000, 30000, '교육', 'fixed', 25]
+      ]
+    }
+  ];
+
+  function sampleGroups(mode) {
+    var gi = 0;
+    return SAMPLE_GROUPS.map(function (g) {
+      gi += 1;
+      var ii = 0;
+      return {
+        id: 'sample-g' + gi,
+        name: g.name,
+        items: g.items.map(function (row) {
+          ii += 1;
+          var expected = row[1];
+          var actual = mode === 'past' ? (expected > 0 ? expected : row[2]) : row[2];
+          return {
+            id: 'sample-g' + gi + '-i' + ii,
+            name: row[0],
+            expected: expected,
+            actual: actual,
+            category: row[3],
+            kind: row[4] === 'saving' ? 'saving' : 'fixed',
+            day: row[5] || 0,
+            method: g.name
+          };
+        })
+      };
+    });
+  }
+
+  function sampleTxs(ym, kind) {
+    var vars = {
+      '2026-12': [
+        ['01', '식비', '하나로마트 (식재료)', 32000, '국민카드'],
+        ['01', '생필품', '하나로마트 (생필품)', 18000, '국민카드'],
+        ['02', '식비', '김밥천국', 9000, '현금'],
+        ['04', '식비', '배달 야식', 24500, '카카오페이'],
+        ['07', '식비', '마트 장보기', 41500, '신한카드'],
+        ['09', '식비', '점심 회식', 52000, '국민카드'],
+        ['11', '생필품', '세탁세제·주방세제', 21500, '쿠팡'],
+        ['12', '의류·미용', '다온이 양말', 12000, '롯데카드'],
+        ['14', '여가', '아이들 영화', 26000, '현대카드'],
+        ['17', '식비', '편의점', 8400, '현금'],
+        ['19', '교육', '지훈이 기타 교재', 18000, '국민카드'],
+        ['22', '식비', '외식', 38000, '신한카드'],
+        ['23', '교통', '주유', 60000, '국민카드'],
+        ['27', '생필품', '휴지·물티슈', 28900, '쿠팡'],
+        ['29', '식비', '떡볶이', 14000, '현금']
+      ],
+      '2026-11': [
+        ['03', '식비', '하나로마트', 36500, '국민카드'],
+        ['06', '생필품', '생활용품', 24000, '쿠팡'],
+        ['12', '식비', '외식', 45000, '신한카드'],
+        ['18', '교통', '주유', 58000, '국민카드'],
+        ['24', '식비', '배달', 21000, '카카오페이']
+      ],
+      '2026-10': [
+        ['02', '식비', '하나로마트', 41000, '국민카드'],
+        ['09', '생필품', '생활용품', 27500, '쿠팡'],
+        ['16', '여가', '나들이', 62000, '신한카드'],
+        ['21', '식비', '외식', 39000, '국민카드']
+      ]
+    };
+    var list = (vars[ym] || []).map(function (r, i) {
+      return {
+        id: 'sample-tx-' + ym + '-' + i,
+        date: ym + '-' + r[0],
+        type: 'expense',
+        category: r[1],
+        memo: r[2],
+        amount: r[3],
+        method: r[4],
+        source: 'sample'
+      };
+    });
+    if (kind !== 'no-income') {
+      var monthName = Number(String(ym).slice(5, 7));
+      list.unshift({
+        id: 'sample-income-' + ym,
+        date: ym + '-01',
+        type: 'income',
+        category: '급여',
+        memo: monthName + '월 월급',
+        amount: 5000000,
+        method: '급여통장',
+        source: 'sample'
+      });
+    }
+    return list;
+  }
+
+  var SAMPLE_ASSETS = {
+    '2026-10': { deposit: 4300000, savings: 800000, invest: 600000, debt: 220000 },
+    '2026-11': { deposit: 4600000, savings: 1000000, invest: 700000, debt: 200000 },
+    '2026-12': { deposit: 5000000, savings: 1200000, invest: 850000, debt: 180000 }
+  };
+
+  function sampleState() {
+    var state = normalizeState({
+      version: VERSION,
+      theme: 'mint',
+      settings: defaultSettings(),
+      months: {},
+      accounts: [
+        {
+          id: 'acc-living', name: '생활비 통장', opening: 500000, entries: [
+            { id: 'e1', date: '2026-12-01', memo: '월급 이체', amount: 300000 },
+            { id: 'e2', date: '2026-12-03', memo: '장보기', amount: -120000 },
+            { id: 'e3', date: '2026-12-07', memo: '마트', amount: -41500 }
+          ]
+        },
+        {
+          id: 'acc-fixed', name: '고정지출 통장', opening: 1000000, entries: [
+            { id: 'e4', date: '2026-12-01', memo: '월급 이체', amount: 1500000 },
+            { id: 'e5', date: '2026-12-25', memo: '자동이체 묶음', amount: -1450000 }
+          ]
+        },
+        {
+          id: 'acc-emergency', name: '비상금 통장', opening: 2000000, entries: [
+            { id: 'e6', date: '2026-12-02', memo: '비상금 적립', amount: 200000 }
+          ]
+        },
+        {
+          id: 'acc-travel', name: '여행 통장', opening: 300000, entries: [
+            { id: 'e7', date: '2026-12-08', memo: '여행 적립', amount: 100000 }
+          ]
+        }
+      ]
+    });
+
+    ['2026-10', '2026-11', '2026-12'].forEach(function (ym) {
+      state.months[ym] = normalizeMonth(ym, {
+        ym: ym,
+        salary: 5000000,
+        fixedGroups: sampleGroups(ym === '2026-12' ? 'current' : 'past'),
+        txs: sampleTxs(ym),
+        assets: SAMPLE_ASSETS[ym]
+      });
+    });
+    return state;
+  }
+
+  /* ---------------------------------------------------------------- 내보내기 */
+  var API = {
+    VERSION: VERSION,
+    THEMES: THEMES,
+    EXPENSE_CATEGORIES: EXPENSE_CATEGORIES,
+    INCOME_CATEGORIES: INCOME_CATEGORIES,
+    FIXED_CATEGORY: FIXED_CATEGORY,
+    num: num, round: round, won: won, wonUnit: wonUnit, pad2: pad2,
+    ymKey: ymKey, parseYM: parseYM, isYM: isYM, daysInMonth: daysInMonth,
+    addMonths: addMonths, dateStr: dateStr, weekdayOf: weekdayOf, todayStr: todayStr,
+    uid: uid,
+    defaultSettings: defaultSettings,
+    normalizeState: normalizeState, normalizeMonth: normalizeMonth,
+    emptyMonth: emptyMonth,
+    fixedTotals: fixedTotals, savingTotal: savingTotal,
+    monthSummary: monthSummary, categoryBreakdown: categoryBreakdown,
+    calendarMonth: calendarMonth, noSpendDays: noSpendDays,
+    annualSummary: annualSummary,
+    accountBalance: accountBalance, accountsTotal: accountsTotal,
+    accountSeries: accountSeries, netWorth: netWorth, assetSeries: assetSeries,
+    groupReceiptItems: groupReceiptItems, receiptCheck: receiptCheck,
+    addReceiptRows: addReceiptRows, applyReceiptSplit: applyReceiptSplit,
+    copyFixedStructure: copyFixedStructure,
+    sampleState: sampleState
+  };
+  return API;
+});
