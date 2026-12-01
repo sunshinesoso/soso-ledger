@@ -241,6 +241,36 @@
         ym: '2026-12', fixedGroups: [{ name: 'X', items: [{ name: 'x', expected: 1, actual: 2 }] }]
       }), 'merge').fixedGroups.length, 2);
 
+    /* ---------------------------------------------------- 빠른 입력(퀵 모드) */
+    ok('빠른 입력: 칩 7개', C.QUICK_CATEGORIES.length === 7, C.QUICK_CATEGORIES.length);
+    ok('빠른 입력: 칩 카테고리는 모두 기존 카테고리', C.QUICK_CATEGORIES.every(function (q) {
+      return C.EXPENSE_CATEGORIES.indexOf(q.category) >= 0;
+    }), C.QUICK_CATEGORIES.map(function (q) { return q.category; }));
+    eq('빠른 입력: 결제수단 5종', C.QUICK_METHODS, ['국민카드', '현대카드', '롯데카드', '신한카드', '현금/계좌']);
+    eq('빠른 입력: 금액 칩 라벨 1천/5천/1만/5만',
+      C.QUICK_AMOUNTS.map(function (a) { return a.label; }), ['1천', '5천', '1만', '5만']);
+    eq('빠른 입력: 금액 칩 값', C.QUICK_AMOUNTS.map(function (a) { return a.value; }), [1000, 5000, 10000, 50000]);
+    eq('빠른 입력: 칩 라벨→카테고리(카페·간식=식비)', C.quickCategory('카페·간식').category, '식비');
+    eq('빠른 입력: 칩 라벨→카테고리(아이들=자녀)', C.quickCategory('아이들').category, '자녀');
+    eq('빠른 입력: 모르는 라벨은 식비', C.quickCategory('없는칩').category, '식비');
+
+    var qMonth = C.normalizeMonth('2026-12', { ym: '2026-12', txs: [{ date: '2026-12-01', amount: 1000, category: '식비' }] });
+    var qRes = C.addQuickExpense(qMonth, {
+      date: '2026-12-02', amount: '12,500원', label: '카페·간식', method: '현금/계좌'
+    });
+    eq('빠른 입력: 기존 내역 유지 + 1건 추가', qRes.month.txs.length, 2);
+    eq('빠른 입력: 금액 파싱', qRes.tx.amount, 12500);
+    eq('빠른 입력: 오늘 날짜로 저장', qRes.tx.date, '2026-12-02');
+    eq('빠른 입력: 칩 카테고리로 저장', qRes.tx.category, '식비');
+    eq('빠른 입력: 칩 기본 메모', qRes.tx.memo, '카페·간식');
+    eq('빠른 입력: 결제수단', qRes.tx.method, '현금/계좌');
+    eq('빠른 입력: source 표시', qRes.tx.source, 'quick');
+    eq('빠른 입력: 음수 금액도 절대값', C.addQuickExpense(qMonth, { amount: -3000 }).tx.amount, 3000);
+    eq('빠른 입력: 메모 직접 입력이 칩 기본값을 이김',
+      C.addQuickExpense(qMonth, { amount: 100, label: '카페·간식', memo: '스타벅스' }).tx.memo, '스타벅스');
+    eq('빠른 입력: 합계에 반영', C.monthSummary(qRes.month).variableExpense, 13500);
+    eq('빠른 입력: 원본 월은 그대로', qMonth.txs.length, 1);
+
     /* ---------------------------------------------------- 상태 정규화·샘플 */
     var norm = C.normalizeState({ theme: 'purple', months: { '2026-12': { salary: '5,000,000' } } });
     eq('정규화: 허용되지 않은 테마는 민트', norm.theme, 'mint');

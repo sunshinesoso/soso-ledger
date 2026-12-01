@@ -41,13 +41,6 @@
   function pctLabel(v) { return v > 0 && v < 10 ? pctText(v, 1) : pctText(v, 0); }
   function bytesToSize(n) { return n > 1024 * 1024 ? (n / 1048576).toFixed(1) + 'MB' : Math.round(n / 1024) + 'KB'; }
 
-  function shortWon(n) {
-    var v = Math.round(Math.abs(n));
-    if (v >= 100000000) return (v / 100000000).toFixed(v >= 1000000000 ? 0 : 1).replace(/\.0$/, '') + '억';
-    if (v >= 10000) return (v / 10000).toFixed(v >= 100000 ? 0 : 1).replace(/\.0$/, '') + '만';
-    return C.won(v);
-  }
-
   /* 모바일 달력용 아주 짧은 표기: 5,000,000 -> 500만 / 673,000 -> 67만 / 9,000 -> 9,000 */
   function compactWon(n) {
     var v = Math.round(Math.abs(n));
@@ -69,12 +62,12 @@
   }
 
   var toastTimer = null;
-  function toast(msg) {
+  function toast(msg, ms) {
     var el = document.getElementById('toast');
     el.textContent = msg;
     el.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { el.classList.remove('show'); }, 2400);
+    toastTimer = setTimeout(function () { el.classList.remove('show'); }, ms || 2400);
   }
 
   /* ================================================================ 저장소 */
@@ -101,7 +94,13 @@
   }
 
   function saveUI() {
-    try { localStorage.setItem(UI_KEY, JSON.stringify({ tab: ui.tab, ym: ui.ym, year: ui.year })); } catch (e) { /* noop */ }
+    try {
+      localStorage.setItem(UI_KEY, JSON.stringify({
+        tab: ui.tab, ym: ui.ym, year: ui.year,
+        quickMethod: ui.quick ? ui.quick.method : '',
+        quickCategory: ui.quick ? ui.quick.category : ''
+      }));
+    } catch (e) { /* noop */ }
   }
 
   function ensureMonth(ym) {
@@ -122,6 +121,7 @@
     ui.ym = ym;
     ui.year = Number(ym.slice(0, 4));
     ui.tab = 'monthly';
+    ui.mode = 'normal';
     ui.filter = { q: '', type: 'all', cat: 'all', hideFixed: true };
   }
 
@@ -131,6 +131,21 @@
   }
 
   /* ================================================================ 시작 */
+  function quickRequested() {
+    try { return new URLSearchParams(location.search).get('quick') === '1'; }
+    catch (e) { return /[?&]quick=1(&|$)/.test(location.search || ''); }
+  }
+
+  function quickDefaults(savedUI) {
+    var s = savedUI || {};
+    var method = C.QUICK_METHODS.indexOf(s.quickMethod) >= 0
+      ? s.quickMethod
+      : (C.QUICK_METHODS.indexOf(state.settings.defaultMethod) >= 0 ? state.settings.defaultMethod : C.QUICK_METHODS[0]);
+    var cat = C.QUICK_CATEGORIES.some(function (q) { return q.label === s.quickCategory; })
+      ? s.quickCategory : C.QUICK_CATEGORIES[0].label;
+    return { amount: 0, memo: '', category: cat, method: method };
+  }
+
   function boot() {
     state = loadState();
     document.body.dataset.theme = state.theme;
@@ -144,6 +159,8 @@
       tab: TABS.some(function (t) { return t.id === savedUI.tab; }) ? savedUI.tab : 'monthly',
       ym: startYM,
       year: Number(savedUI.year) || Number(startYM.slice(0, 4)),
+      mode: quickRequested() ? 'quick' : 'normal',
+      quick: quickDefaults(savedUI),
       filter: { q: '', type: 'all', cat: 'all', hideFixed: true },
       receipt: null,
       dayDate: null
@@ -154,6 +171,10 @@
     render();
     registerSW();
     setupInstall();
+    if (ui.mode === 'quick') {
+      var qa = document.getElementById('quickAmount');
+      if (qa) setTimeout(function () { qa.focus({ preventScroll: true }); }, 120);
+    }
 
     window.addEventListener('beforeinstallprompt', function (e) {
       e.preventDefault();
@@ -169,6 +190,13 @@
 
   function render() {
     document.body.dataset.theme = state.theme;
+    var quick = ui.mode === 'quick';
+    document.body.classList.toggle('quick-mode', quick);
+    if (quick) {
+      document.getElementById('view').innerHTML = quickHTML();
+      saveUI();
+      return;
+    }
     Array.prototype.forEach.call(document.querySelectorAll('[data-action="theme"]'), function (b) {
       b.setAttribute('aria-pressed', String(b.getAttribute('data-value') === state.theme));
     });
@@ -393,6 +421,7 @@
         '<p>마트 영수증 한 장을 찍으면 <b>식비·생필품</b>처럼 품목을 카테고리로 나눠 여러 줄로 자동 입력합니다. 저장 전에 금액과 합계를 확인·수정할 수 있어요.</p>' +
         '<div class="row">' +
         '<button type="button" class="btn primary" data-action="open-receipt">📷 영수증 사진으로 입력</button>' +
+        '<button type="button" class="btn" data-action="open-quick">⚡ 빠른 입력</button>' +
         '<button type="button" class="btn" data-action="add-tx">＋ 직접 입력</button>' +
         '</div>' +
         (!aiOn ? '<p class="tiny">설정에서 Gemini API 키를 넣거나 집 PC의 Ollama 주소를 지정하면 사진 분석이 켜집니다. AI 없이도 품목을 직접 나눠 저장할 수 있어요.</p>' : '') +
@@ -672,6 +701,167 @@
   }
 
   var VIEWS = { monthly: viewMonthly, fixed: viewFixed, annual: viewAnnual, calendar: viewCalendar, reserve: viewReserve, assets: viewAssets };
+
+  /* ================================================================ 빠른 지출 입력 모드 */
+  /* 앱 아이콘 꾹 누르기 → ‘빠른 지출 입력’(manifest shortcuts, ?quick=1)과
+     앱 안의 ⚡ 버튼이 이 화면으로 들어옵니다. 한 화면에서 금액·카테고리·결제수단만 골라 저장합니다. */
+  function quickTodayInfo() {
+    var today = C.todayStr();
+    var m = state.months[today.slice(0, 7)];
+    var list = (m ? m.txs : []).filter(function (t) {
+      return t.date === today && t.type !== 'income';
+    });
+    return {
+      today: today,
+      count: list.length,
+      sum: list.reduce(function (s, t) { return s + C.num(t.amount); }, 0),
+      recent: list.slice(-3).reverse()
+    };
+  }
+
+  function quickThemeDots() {
+    return ['mint', 'gray', 'pink'].map(function (t) {
+      return '<button type="button" class="theme-dot" data-action="theme" data-value="' + t + '" aria-label="' + esc(THEME_NAME[t]) + ' 테마" aria-pressed="' + (state.theme === t) + '"><i></i>' + esc(THEME_NAME[t]) + '</button>';
+    }).join('');
+  }
+
+  function quickHTML() {
+    var q = ui.quick;
+    var info = quickTodayInfo();
+    var dow = '일월화수목금토'.charAt(new Date().getDay());
+    var head = C.parseYM(info.today.slice(0, 7));
+
+    var catChips = C.QUICK_CATEGORIES.map(function (c) {
+      var on = c.label === q.category;
+      return '<button type="button" class="quick-chip' + (on ? ' on' : '') + '" data-action="quick-cat" data-value="' + esc(c.label) + '" aria-pressed="' + on + '">' +
+        '<span class="qc-emoji" aria-hidden="true">' + c.emoji + '</span>' + esc(c.label) + '</button>';
+    }).join('');
+
+    var methodChips = C.QUICK_METHODS.map(function (m) {
+      var on = m === q.method;
+      return '<button type="button" class="quick-chip method' + (on ? ' on' : '') + '" data-action="quick-method" data-value="' + esc(m) + '" aria-pressed="' + on + '">' + esc(m) + '</button>';
+    }).join('');
+
+    var addChips = C.QUICK_AMOUNTS.map(function (a) {
+      return '<button type="button" class="quick-add" data-action="quick-add" data-value="' + a.value + '">+' + esc(a.label) + '</button>';
+    }).join('') + '<button type="button" class="quick-add clear" data-action="quick-clear">지우기</button>';
+
+    var recent = info.recent.length ? info.recent.map(function (t) {
+      return '<li class="quick-recent-row">' +
+        '<span class="qr-cat">' + esc(t.category) + '</span>' +
+        '<span class="qr-memo">' + esc(t.memo || '–') + '</span>' +
+        '<span class="qr-amt">-' + C.won(t.amount) + '원</span>' +
+        '<button type="button" class="gi-del" data-action="del-tx" data-id="' + esc(t.id) + '" aria-label="' + esc(t.memo || t.category) + ' 삭제">×</button>' +
+        '</li>';
+    }).join('') : '';
+
+    return '<section class="quick-view">' +
+      '<header class="quick-head">' +
+      '<div class="quick-head-text">' +
+      '<div class="quick-title">⚡ 빠른 지출 입력</div>' +
+      '<div class="quick-date">' + head.month + '월 ' + Number(info.today.slice(8, 10)) + '일 (' + dow + ') · 오늘</div>' +
+      '</div>' +
+      '<div class="quick-head-actions">' +
+      '<div class="theme-switch" role="group" aria-label="테마 선택">' + quickThemeDots() + '</div>' +
+      '<button type="button" class="quick-close" data-action="close-quick" aria-label="빠른 입력 닫고 전체 가계부로">✕</button>' +
+      '</div></header>' +
+
+      '<div class="quick-amount" data-filled="' + (q.amount ? '1' : '0') + '">' +
+      '<input id="quickAmount" class="quick-amount-input" type="text" inputmode="numeric" enterkeyhint="done"' +
+        ' autocomplete="off" autocorrect="off" spellcheck="false" placeholder="0" value="' + (q.amount ? C.won(q.amount) : '') + '" aria-label="금액">' +
+      '<span class="quick-won" aria-hidden="true">원</span>' +
+      '</div>' +
+
+      '<div class="quick-adds">' + addChips + '</div>' +
+
+      '<div class="quick-block">' +
+      '<div class="quick-label">카테고리</div>' +
+      '<div class="quick-chips" id="quickCats">' + catChips + '</div>' +
+      '</div>' +
+
+      '<div class="quick-block">' +
+      '<div class="quick-label">결제수단</div>' +
+      '<div class="quick-chips" id="quickMethods">' + methodChips + '</div>' +
+      '</div>' +
+
+      '<input id="quickMemo" class="quick-memo" type="text" enterkeyhint="done" autocomplete="off"' +
+        ' placeholder="메모 (선택) 예: 김밥천국" value="' + esc(q.memo) + '" aria-label="메모">' +
+
+      '<button type="button" class="quick-save" data-action="quick-save" data-empty="' + (q.amount ? '0' : '1') + '">저장하기</button>' +
+
+      '<div class="quick-summary"><span>오늘 지출 <b>' + info.count + '건</b></span><span class="sum"><b>' + C.won(info.sum) + '원</b></span></div>' +
+      (recent ? '<ul class="quick-recent">' + recent + '</ul>' : '') +
+
+      '<button type="button" class="quick-goto" data-action="close-quick">전체 가계부 보기 →</button>' +
+      '</section>';
+  }
+
+  function syncQuickAmount() {
+    var el = document.getElementById('quickAmount');
+    if (!el) return;
+    el.value = ui.quick.amount ? C.won(ui.quick.amount) : '';
+    var box = el.parentElement;
+    if (box) box.dataset.filled = ui.quick.amount ? '1' : '0';
+    var save = document.querySelector('.quick-save');
+    if (save) save.dataset.empty = ui.quick.amount ? '0' : '1';
+  }
+
+  function setQuickUrl(on) {
+    try {
+      var base = location.pathname + location.hash;
+      history.replaceState(null, '', on ? (location.pathname + '?quick=1') : base);
+    } catch (e) { /* file:// 등에서는 주소만 바뀌지 않고 동작에는 지장 없음 */ }
+  }
+
+  function enterQuick() {
+    if (document.getElementById('modalRoot').innerHTML) closeModal();
+    ui.mode = 'quick';
+    ui.ym = C.todayStr().slice(0, 7);
+    ui.year = Number(ui.ym.slice(0, 4));
+    setQuickUrl(true);
+    render();
+    setTimeout(function () {
+      var el = document.getElementById('quickAmount');
+      if (el) el.focus({ preventScroll: true });
+    }, 40);
+  }
+
+  function exitQuick() {
+    if (ui.mode !== 'quick') return;
+    ui.mode = 'normal';
+    setQuickUrl(false);
+    render();
+    window.scrollTo({ top: 0 });
+  }
+
+  function quickSave() {
+    var q = ui.quick;
+    var amount = C.num(q.amount);
+    if (amount <= 0) {
+      toast('금액을 먼저 입력해 주세요');
+      var el = document.getElementById('quickAmount');
+      if (el) el.focus({ preventScroll: true });
+      return;
+    }
+    var today = C.todayStr();
+    var ym = today.slice(0, 7);
+    var month = ensureMonth(ym);
+    var res = C.addQuickExpense(month, {
+      ym: ym, date: today, amount: amount,
+      label: q.category, memo: String(q.memo || '').trim(), method: q.method
+    });
+    state.months[ym] = res.month;
+    ui.ym = ym;
+    ui.year = Number(ym.slice(0, 4));
+    persist();
+    q.amount = 0;
+    q.memo = '';
+    saveUI();
+    render();
+    var amountEl = document.getElementById('quickAmount');
+    if (amountEl) amountEl.focus({ preventScroll: true });
+    toast('저장됐어요! 계속 입력하거나 전체 가계부로 이동할 수 있어요', 3200);
+  }
 
   /* ================================================================ 모달 */
   function openModal(html) {
@@ -1031,7 +1221,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.0 · 저장 위치: 이 브라우저 localStorage (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.1 · 저장 위치: 이 브라우저 localStorage (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }
@@ -1113,6 +1303,17 @@
     document.addEventListener('input', onInput);
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape' && document.getElementById('modalRoot').innerHTML) closeModal();
+      if (e.key === 'Enter' && ui.mode === 'quick') {
+        var t = e.target;
+        if (t && (t.id === 'quickAmount' || t.id === 'quickMemo')) {
+          e.preventDefault();
+          quickSave();
+        }
+      }
+    });
+    window.addEventListener('popstate', function () {
+      ui.mode = quickRequested() ? 'quick' : 'normal';
+      render();
     });
     window.addEventListener('beforeinstallprompt', function (e) {
       e.preventDefault();
@@ -1181,6 +1382,33 @@
       case 'open-settings': openSettings(); break;
       case 'close-modal': closeModal(); break;
       case 'backdrop': if (e.target === el) closeModal(); break;
+
+      /* 빠른 지출 입력 */
+      case 'open-quick': enterQuick(); break;
+      case 'close-quick': exitQuick(); break;
+      case 'quick-save': quickSave(); break;
+      case 'quick-add': {
+        ui.quick.amount = C.num(ui.quick.amount) + C.num(el.getAttribute('data-value'));
+        syncQuickAmount();
+        break;
+      }
+      case 'quick-clear': {
+        ui.quick.amount = 0;
+        syncQuickAmount();
+        break;
+      }
+      case 'quick-cat':
+      case 'quick-method': {
+        var field = action === 'quick-cat' ? 'category' : 'method';
+        ui.quick[field] = el.getAttribute('data-value');
+        Array.prototype.forEach.call(el.parentElement.children, function (b) {
+          var on = b === el;
+          b.setAttribute('aria-pressed', String(on));
+          b.classList.toggle('on', on);
+        });
+        saveUI();
+        break;
+      }
 
       case 'add-tx': {
         var date = el.getAttribute('data-date') || '';
@@ -1464,7 +1692,24 @@
 
   function onInput(e) {
     var el = e.target;
-    if (el.getAttribute('data-action') !== 'filter-q') return;
+    var action = el.getAttribute('data-action');
+    if (el.id === 'quickAmount') {
+      var digits = String(el.value).replace(/[^\d]/g, '').slice(0, 12);
+      var v = C.num(digits);
+      ui.quick.amount = v;
+      var formatted = v ? C.won(v) : '';
+      if (el.value !== formatted) el.value = formatted;
+      var box = el.parentElement;
+      if (box) box.dataset.filled = v ? '1' : '0';
+      var save = document.querySelector('.quick-save');
+      if (save) save.dataset.empty = v ? '0' : '1';
+      return;
+    }
+    if (el.id === 'quickMemo') {
+      ui.quick.memo = el.value;
+      return;
+    }
+    if (action !== 'filter-q') return;
     ui.filter.q = el.value;
     var m = state.months[ui.ym];
     var body = document.getElementById('txBody');

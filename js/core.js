@@ -19,6 +19,24 @@
   var INCOME_CATEGORIES = ['급여', '부수입', '이자', '기타수입'];
   var FIXED_CATEGORY = '고정지출';
 
+  /* 빠른 입력 모드의 원터치 칩 — 라벨은 짧게, 저장은 기존 카테고리로(통계 호환) */
+  var QUICK_CATEGORIES = [
+    { label: '식비', category: '식비', emoji: '🍚', memo: '' },
+    { label: '생필품', category: '생필품', emoji: '🧻', memo: '' },
+    { label: '카페·간식', category: '식비', emoji: '☕', memo: '카페·간식' },
+    { label: '교통·주유', category: '교통', emoji: '🚗', memo: '교통·주유' },
+    { label: '의료', category: '의료', emoji: '💊', memo: '' },
+    { label: '아이들', category: '자녀', emoji: '🧸', memo: '아이들' },
+    { label: '기타', category: '기타', emoji: '📦', memo: '' }
+  ];
+  var QUICK_METHODS = ['국민카드', '현대카드', '롯데카드', '신한카드', '현금/계좌'];
+  var QUICK_AMOUNTS = [
+    { value: 1000, label: '1천' },
+    { value: 5000, label: '5천' },
+    { value: 10000, label: '1만' },
+    { value: 50000, label: '5만' }
+  ];
+
   /* ---------------------------------------------------------------- 숫자/날짜 */
   function num(v) {
     if (typeof v === 'number') return isFinite(v) ? v : 0;
@@ -506,6 +524,34 @@
     return Object.assign({}, base, { txs: base.txs.concat(newTxs) });
   }
 
+  /* ---------------------------------------------------------------- 빠른 입력 */
+  function quickCategory(label) {
+    var hit = QUICK_CATEGORIES.filter(function (q) { return q.label === label; })[0];
+    return hit || QUICK_CATEGORIES[0];
+  }
+
+  /* 금액·카테고리·결제수단만으로 오늘 지출 한 건을 만든다 (월별 가계부에 그대로 합쳐짐) */
+  function addQuickExpense(month, opts) {
+    var o = opts || {};
+    var base = normalizeMonth(o.ym || (month && month.ym), month);
+    var date = /^\d{4}-\d{2}-\d{2}$/.test(String(o.date || '')) ? String(o.date) : (base.ym + '-01');
+    var preset = o.label ? quickCategory(o.label) : null;
+    var tx = {
+      id: uid('tx'),
+      date: date,
+      type: 'expense',
+      category: o.category || (preset ? preset.category : '기타'),
+      memo: String(o.memo != null && o.memo !== '' ? o.memo : (preset ? preset.memo : '')),
+      amount: Math.abs(num(o.amount)),
+      method: o.method || '',
+      source: 'quick'
+    };
+    return {
+      month: Object.assign({}, base, { txs: base.txs.concat([tx]) }),
+      tx: tx
+    };
+  }
+
   function applyReceiptSplit(month, opts) {
     /* 품목 리스트를 카테고리별로 합쳐서 저장 (영수증 1장 → 2~3줄) */
     var o = opts || {};
@@ -762,6 +808,8 @@
     EXPENSE_CATEGORIES: EXPENSE_CATEGORIES,
     INCOME_CATEGORIES: INCOME_CATEGORIES,
     FIXED_CATEGORY: FIXED_CATEGORY,
+    QUICK_CATEGORIES: QUICK_CATEGORIES, QUICK_METHODS: QUICK_METHODS, QUICK_AMOUNTS: QUICK_AMOUNTS,
+    quickCategory: quickCategory, addQuickExpense: addQuickExpense,
     num: num, round: round, won: won, wonUnit: wonUnit, pad2: pad2,
     ymKey: ymKey, parseYM: parseYM, isYM: isYM, daysInMonth: daysInMonth,
     addMonths: addMonths, dateStr: dateStr, weekdayOf: weekdayOf, todayStr: todayStr,
