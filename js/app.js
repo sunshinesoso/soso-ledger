@@ -419,7 +419,9 @@
     var headSum = empty ? '<span class="muted tiny">입력 전</span>'
       : (over
         ? '<span class="over">▲ ' + C.won(g.actual - g.expected) + ' 초과</span>'
-        : '<span>▼ ' + C.won(g.expected - g.actual) + ' 남음</span>');
+        : (g.expected === g.actual
+          ? '<span class="muted tiny">예상과 동일</span>'
+          : '<span>▼ ' + C.won(g.expected - g.actual) + ' 남음</span>'));
     return '<section class="group-card">' +
       '<header><span class="gname">' + esc(g.name) + '</span>' +
       '<span class="gsum" id="gh-' + esc(g.id) + '">' + headSum + '</span></header>' +
@@ -1142,7 +1144,9 @@
           ? '<span class="muted tiny">입력 전</span>'
           : (over
             ? '<span class="over">▲ ' + C.won(g.actual - g.expected) + ' 초과</span>'
-            : '<span>▼ ' + C.won(g.expected - g.actual) + ' 남음</span>');
+            : (g.expected === g.actual
+              ? '<span class="muted tiny">예상과 동일</span>'
+              : '<span>▼ ' + C.won(g.expected - g.actual) + ' 남음</span>'));
       }
       if (gf) {
         gf.innerHTML = '<span>소계 ' + g.items.length + '개</span><span>예상 ' + C.won(g.expected) +
