@@ -254,6 +254,7 @@
     eq('샘플: 9개 고정지출 그룹', sample.months['2026-12'].fixedGroups.length, 9);
     var sampleSummary = C.monthSummary(sample.months['2026-12']);
     ok('샘플: 총 수입 5,000,000', sampleSummary.totalIncome === 5000000, sampleSummary);
+    ok('샘플: 고정지출 비중 90~100% (예시 월)', sampleSummary.fixedRatio >= 90 && sampleSummary.fixedRatio <= 100, sampleSummary.fixedRatio);
     ok('샘플: 고정지출 비율 0~100%', sampleSummary.fixedRatio > 0 && sampleSummary.fixedRatio < 150, sampleSummary.fixedRatio);
     ok('샘플: 저축·도약계좌 1,100,000', C.savingTotal(sample.months['2026-12']) === 1100000, C.savingTotal(sample.months['2026-12']));
     ok('샘플: 무지출 Day 계산됨', C.noSpendDays(sample.months['2026-12'], { today: '2026-12-31' }).length > 0, 'none');

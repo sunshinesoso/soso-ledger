@@ -38,7 +38,35 @@
     var d = digits === undefined ? 0 : digits;
     return (Math.round(v * Math.pow(10, d)) / Math.pow(10, d)).toFixed(d) + '%';
   }
+  function pctLabel(v) { return v > 0 && v < 10 ? pctText(v, 1) : pctText(v, 0); }
   function bytesToSize(n) { return n > 1024 * 1024 ? (n / 1048576).toFixed(1) + 'MB' : Math.round(n / 1024) + 'KB'; }
+
+  function shortWon(n) {
+    var v = Math.round(Math.abs(n));
+    if (v >= 100000000) return (v / 100000000).toFixed(v >= 1000000000 ? 0 : 1).replace(/\.0$/, '') + '억';
+    if (v >= 10000) return (v / 10000).toFixed(v >= 100000 ? 0 : 1).replace(/\.0$/, '') + '만';
+    return C.won(v);
+  }
+
+  /* 모바일 달력용 아주 짧은 표기: 5,000,000 -> 500만 / 673,000 -> 67만 / 9,000 -> 9,000 */
+  function compactWon(n) {
+    var v = Math.round(Math.abs(n));
+    if (v >= 100000000) return (v / 100000000).toFixed(1).replace(/\.0$/, '') + '억';
+    if (v >= 1000000) return Math.round(v / 10000) + '만';
+    if (v >= 100000) return (v / 10000).toFixed(0) + '만';
+    if (v >= 10000) return (v / 10000).toFixed(1).replace(/\.0$/, '') + '만';
+    return C.won(v);
+  }
+
+  function calLine(kind, amount) {
+    var label = kind === 'income' ? '수입' : kind === 'fixed' ? '고정' : '변동';
+    var shortLabel = kind === 'income' ? '수' : kind === 'fixed' ? '고' : '변';
+    var sign = kind === 'income' ? '+' : '-';
+    return '<span class="cal-line ' + kind + '" title="' + label + ' ' + C.wonUnit(amount) + '">' +
+      '<span class="cl-lbl">' + label + ' </span><span class="cl-lbl-s">' + shortLabel + ' </span>' +
+      '<span class="cl-full">' + sign + C.won(amount) + '</span>' +
+      '<span class="cl-short">' + sign + compactWon(amount) + '</span></span>';
+  }
 
   var toastTimer = null;
   function toast(msg) {
@@ -86,6 +114,17 @@
     return state.months[ym];
   }
 
+  /* 불러오기·초기화 직후에는 기록이 있는 달로 이동한다 */
+  function focusOnData() {
+    var today = C.todayStr().slice(0, 7);
+    var keys = Object.keys(state.months).sort();
+    var ym = state.months[today] ? today : (keys.length ? keys[keys.length - 1] : today);
+    ui.ym = ym;
+    ui.year = Number(ym.slice(0, 4));
+    ui.tab = 'monthly';
+    ui.filter = { q: '', type: 'all', cat: 'all', hideFixed: true };
+  }
+
   function setMonth(month) {
     state.months[month.ym] = month;
     persist();
@@ -105,7 +144,7 @@
       tab: TABS.some(function (t) { return t.id === savedUI.tab; }) ? savedUI.tab : 'monthly',
       ym: startYM,
       year: Number(savedUI.year) || Number(startYM.slice(0, 4)),
-      filter: { q: '', type: 'all', cat: 'all' },
+      filter: { q: '', type: 'all', cat: 'all', hideFixed: true },
       receipt: null,
       dayDate: null
     };
@@ -251,6 +290,7 @@
     var f = ui.filter;
     var q = (f.q || '').trim().toLowerCase();
     rows = rows.filter(function (r) {
+      if (f.hideFixed && f.type === 'all' && r.kind === 'fixed') return false;
       if (f.type === 'income' && r.type !== 'income') return false;
       if (f.type === 'expense' && r.type !== 'expense') return false;
       if (f.type === 'fixed' && r.kind !== 'fixed') return false;
@@ -282,7 +322,7 @@
         : '<button type="button" class="btn ghost sm" data-action="goto-fixed" aria-label="고정지출에서 수정">✎</button>';
       return '<tr>' +
         '<td class="date-cell tiny muted">' + esc(dateLabel) + '</td>' +
-        '<td>' + categoryChip(r.kind === 'fixed' ? '고정지출' : r.category) + '</td>' +
+        '<td>' + categoryChip(r.kind === 'fixed' && r.category !== '저축' ? '고정지출' : r.category) + '</td>' +
         '<td class="memo-cell">' + esc(r.memo || '–') + (r.kind === 'fixed' ? '<span class="badge-fixed">' + esc(r.group) + '</span>' : '') + '</td>' +
         '<td class="tiny muted">' + esc(r.method || '–') + '</td>' +
         '<td class="num ' + (isIncome ? 'pos' : 'neg') + '">' + amt + '</td>' +
@@ -293,6 +333,12 @@
 
   function txCard(m, s) {
     var cats = C.EXPENSE_CATEGORIES.concat(['고정지출']);
+    var fixedCount = C.fixedTotals(m).groups.reduce(function (n, g) {
+      return n + g.items.filter(function (it) { return it.actual > 0; }).length;
+    }, 0);
+    var hideNote = (ui.filter.hideFixed && fixedCount)
+      ? '<div class="tiny muted" style="padding:10px 4px 0">고정지출 ' + fixedCount + '건은 목록에서 접어 두었어요. ‘고정지출’ 탭에서 예상과 비교하며 관리할 수 있습니다.</div>'
+      : '';
     var options = ['<option value="all">전체 카테고리</option>'].concat(cats.map(function (c) {
       return '<option value="' + esc(c) + '"' + (ui.filter.cat === c ? ' selected' : '') + '>' + esc(c) + '</option>';
     })).join('');
@@ -307,11 +353,13 @@
       '<input type="search" data-action="filter-q" placeholder="내용·수단 검색" value="' + esc(ui.filter.q) + '" aria-label="내역 검색">' +
       '<select data-action="filter-type" aria-label="유형 필터">' + typeOptions + '</select>' +
       '<select data-action="filter-cat" aria-label="카테고리 필터">' + options + '</select>' +
+      (fixedCount ? '<button type="button" class="btn sm ghost" data-action="toggle-fixed" aria-pressed="' + ui.filter.hideFixed + '">' +
+        (ui.filter.hideFixed ? '고정지출 ' + fixedCount + '건 보기' : '고정지출 숨기기') + '</button>' : '') +
       '<button type="button" class="btn sm primary" data-action="add-tx">＋ 직접 입력</button>' +
       '</div></div>' +
-      '<div class="table-scroll"><table class="tx-table"><thead><tr>' +
+      '<div class="table-scroll"><table class="tx-table tx-list"><thead><tr>' +
       '<th>날짜</th><th>카테고리</th><th>내용</th><th>결제수단</th><th class="num">금액</th><th></th>' +
-      '</tr></thead><tbody id="txBody">' + returnHTMLRows(m, s) + '</tbody></table></div>' +
+      '</tr></thead><tbody id="txBody">' + returnHTMLRows(m, s) + '</tbody></table></div>' + hideNote +
       '</section>';
   }
 
@@ -324,11 +372,10 @@
     var legend = cb.length ? cb.map(function (c, i) {
       return '<div class="legend-row"><span class="sw" style="background:' + palette()[i % palette().length] + '"></span>' +
         '<span class="nm">' + esc(c.category) + '</span>' +
-        '<span class="am">' + C.won(c.amount) + '원 <b class="muted tiny">' + pctText(c.pct) + '</b></span></div>';
+        '<span class="am">' + C.won(c.amount) + '원 <b class="muted tiny">' + pctLabel(c.pct) + '</b></span></div>';
     }).join('') : '<div class="empty-note">아직 지출 내역이 없습니다.</div>';
 
     var aiOn = !!(state.settings.geminiKey || state.settings.aiProvider === 'ollama');
-
     return [
       '<section class="grid kpi-grid">',
       kpi('이번 달 수입', C.won(s.totalIncome), '원', '월급 기준'),
@@ -368,9 +415,14 @@
 
   function groupCard(g) {
     var over = g.expected > 0 && g.actual > g.expected;
+    var empty = !g.expected && !g.actual;
+    var headSum = empty ? '<span class="muted tiny">입력 전</span>'
+      : (over
+        ? '<span class="over">▲ ' + C.won(g.actual - g.expected) + ' 초과</span>'
+        : '<span>▼ ' + C.won(g.expected - g.actual) + ' 남음</span>');
     return '<section class="group-card">' +
       '<header><span class="gname">' + esc(g.name) + '</span>' +
-      '<span class="gsum" id="gh-' + esc(g.id) + '">' + (over ? '<span class="over">' + C.won(g.actual) + ' / ' + C.won(g.expected) + '</span>' : C.won(g.expected) + ' / ' + C.won(g.actual)) + '</span></header>' +
+      '<span class="gsum" id="gh-' + esc(g.id) + '">' + headSum + '</span></header>' +
       '<div class="group-items">' +
       '<div class="gi-row gi-head"><span>항목</span><span>예상</span><span>실지출</span><span></span></div>' +
       (g.items.length ? g.items.map(function (it) { return fixedItemRow(g, it); }).join('') : '<div class="empty-note tiny">항목이 없습니다. 아래에서 추가하세요.</div>') +
@@ -445,7 +497,7 @@
     var total = a.catTotal;
     var legend = a.categories.length ? a.categories.map(function (c, i) {
       return '<div class="legend-row"><span class="sw" style="background:' + palette()[i % palette().length] + '"></span>' +
-        '<span class="nm">' + esc(c.category) + '</span><span class="am">' + C.won(c.amount) + '원 <b class="muted tiny">' + pctText(c.pct) + '</b></span></div>';
+        '<span class="nm">' + esc(c.category) + '</span><span class="am">' + C.won(c.amount) + '원 <b class="muted tiny">' + pctLabel(c.pct) + '</b></span></div>';
     }).join('') : '<div class="empty-note">이 해에 기록된 지출이 없습니다.</div>';
 
     var rows = a.rows.map(function (r) {
@@ -465,7 +517,7 @@
       '<button type="button" class="icon-btn" data-action="year-next" aria-label="다음 해">›</button></div></div>' +
       '<div class="grid three-col" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">' +
       kpi('연간 총 수입', C.won(a.totals.income), '원', '12개월 합') +
-      kpi('연간 총 지출', C.won(a.totals.expense), '원', '고정 ' + C.won(a.totals.fixed) + ' + 변동') +
+      kpi('연간 총 지출', C.won(a.totals.expense), '원', '고정 ' + C.won(a.totals.fixed) + ' + 변동 ' + C.won(a.totals.variable)) +
       kpi('연간 저축', C.won(a.totals.saving), '원', '저축 + 청년도약', 'kpi-accent') +
       kpi('평균 고정지출 비중', pctText(a.totals.fixedRatio, 1), '', '수입 대비', a.totals.fixedRatio >= 100 ? 'kpi-danger' : '') +
       '</div></section>',
@@ -478,6 +530,7 @@
         '<div class="bars-legend"><span><i style="background:var(--c3)"></i>수입</span><span><i style="background:var(--primary)"></i>지출</span></div>'),
       '</section>',
       card(ui.year + '년 1~12월 집계', '고정·변동·저축 포함',
+        '<div class="tiny scroll-hint">표를 옆으로 넘기면 나머지 칸이 보입니다</div>' +
         '<div class="table-scroll"><table class="tx-table"><thead><tr><th>월</th><th class="num">수입</th><th class="num">지출</th><th class="num">고정</th><th class="num">변동</th><th class="num">저축</th><th class="num">순액</th></tr></thead><tbody>' +
         rows + '</tbody></table></div>')
     ].join('');
@@ -509,10 +562,10 @@
       if (d.weekday === 6) cls += ' sat';
       if (d.date === today) cls += ' today';
       var lines = '';
-      if (d.income) lines += '<span class="cal-line income">수입 +' + C.won(d.income) + '</span>';
-      if (d.fixed) lines += '<span class="cal-line fixed">고정 -' + C.won(d.fixed) + '</span>';
-      if (d.variable) lines += '<span class="cal-line variable">변동 -' + C.won(d.variable) + '</span>';
-      if (d.noSpend) lines += '<span class="no-spend">무지출 Day</span>';
+      if (d.income) lines += calLine('income', d.income);
+      if (d.fixed) lines += calLine('fixed', d.fixed);
+      if (d.variable) lines += calLine('variable', d.variable);
+      if (d.noSpend) lines += '<span class="no-spend"><span class="cl-full">무지출 Day</span><span class="cl-short">무지출</span></span>';
       cells.push('<button type="button" class="' + cls + '" data-action="open-day" data-date="' + d.date + '">' +
         '<span class="dnum">' + d.day + '</span>' + lines + '</button>');
     });
@@ -606,6 +659,7 @@
       card(ui.year + '년 순자산 추이', '입력한 달만 표시',
         series.length > 1 ? lineSVG(series, { label: '순자산 추이' }) : '<div class="empty-note">두 달 이상 입력하면 추이가 그려집니다.</div>'),
       card(ui.year + '년 월별 자산', '단위: 원',
+        '<div class="tiny scroll-hint">표를 옆으로 넘기면 나머지 칸이 보입니다</div>' +
         '<div class="table-scroll"><table class="tx-table"><thead><tr><th>월</th><th class="num">예금</th><th class="num">적금</th><th class="num">투자</th><th class="num">부채</th><th class="num">순자산</th></tr></thead><tbody>' + rows + '</tbody></table></div>')
     ].join('');
   }
@@ -829,7 +883,7 @@
     }
 
     var head = '<div class="receipt-preview">' +
-      (r.img ? '<img src="' + r.img + '" alt="영수증 미리보기">' : '<div style="width:190px;height:120px;display:grid;place-items:center;background:var(--surface-3);border-radius:10px;color:var(--muted);font-size:12px">사진 없이 입력</div>') +
+      (r.img ? '<img src="' + r.img + '" alt="영수증 미리보기">' : '') +
       '<div class="meta">' +
       '<div class="field"><label>날짜</label><input type="date" data-action="receipt-date" value="' + esc(r.date) + '"></div>' +
       '<div class="field"><label>결제수단</label><input type="text" data-action="receipt-method" value="' + esc(r.method) + '" placeholder="국민카드"></div>' +
@@ -1084,9 +1138,11 @@
       var gf = document.getElementById('gf-' + g.id);
       var over = g.expected > 0 && g.actual > g.expected;
       if (gh) {
-        gh.innerHTML = over
-          ? '<span class="over">' + C.won(g.actual) + ' / ' + C.won(g.expected) + '</span>'
-          : C.won(g.expected) + ' / ' + C.won(g.actual);
+        gh.innerHTML = (!g.expected && !g.actual)
+          ? '<span class="muted tiny">입력 전</span>'
+          : (over
+            ? '<span class="over">▲ ' + C.won(g.actual - g.expected) + ' 초과</span>'
+            : '<span>▼ ' + C.won(g.expected - g.actual) + ' 남음</span>');
       }
       if (gf) {
         gf.innerHTML = '<span>소계 ' + g.items.length + '개</span><span>예상 ' + C.won(g.expected) +
@@ -1116,6 +1172,7 @@
       case 'year-prev': ui.year -= 1; render(); break;
       case 'year-next': ui.year += 1; render(); break;
       case 'goto-fixed': go('fixed'); break;
+      case 'toggle-fixed': ui.filter.hideFixed = !ui.filter.hideFixed; render(); break;
 
       case 'open-settings': openSettings(); break;
       case 'close-modal': closeModal(); break;
@@ -1320,6 +1377,7 @@
         if (!window.confirm('모든 기록을 지우고 예시 데이터로 되돌릴까요? (먼저 JSON 백업을 권장합니다)')) break;
         state = C.sampleState();
         persist();
+        focusOnData();
         closeModal(); render(); toast('예시 데이터로 초기화했습니다');
         break;
       }
@@ -1378,14 +1436,14 @@
       case 'receipt-date': ui.receipt.date = el.value; break;
       case 'receipt-method': ui.receipt.method = el.value; break;
       case 'receipt-store': ui.receipt.store = el.value; break;
-      case 'receipt-total': ui.receipt.total = C.num(el.value); el.value = ui.receipt.total ? C.won(ui.receipt.total) : ''; renderReceiptModal(); break;
+      case 'receipt-total': ui.receipt.total = C.num(el.value); el.value = ui.receipt.total ? C.won(ui.receipt.total) : ''; setTimeout(renderReceiptModal, 0); break;
       case 'row-cat': ui.receipt.rows[Number(el.getAttribute('data-idx'))].category = el.value; break;
       case 'row-name': ui.receipt.rows[Number(el.getAttribute('data-idx'))].name = el.value; break;
       case 'row-amount': {
         var idx = Number(el.getAttribute('data-idx'));
         ui.receipt.rows[idx].amount = C.num(el.value);
         el.value = ui.receipt.rows[idx].amount ? C.won(ui.receipt.rows[idx].amount) : '';
-        renderReceiptModal();
+        setTimeout(renderReceiptModal, 0);
         break;
       }
 
@@ -1435,6 +1493,7 @@
         if (!window.confirm('현재 기록을 백업 파일 내용으로 바꿀까요? (지금 데이터는 사라집니다)')) return;
         state = C.normalizeState(data);
         persist();
+        focusOnData();
         closeModal();
         render();
         toast('백업을 불러왔습니다');
