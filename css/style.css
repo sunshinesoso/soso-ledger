@@ -760,6 +760,8 @@ svg.line { width: 100%; height: auto; display: block; }
 .drop .big { font-size: 26px; }
 .drop .t { font-weight: 700; font-size: 13.5px; }
 .drop .s { font-size: 11.5px; color: var(--muted); }
+.receipt-pick { margin: 10px 0 12px; }
+.receipt-pick .btn { flex: 1 1 150px; }
 
 .receipt-preview {
   display: flex;

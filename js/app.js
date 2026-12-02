@@ -1090,9 +1090,14 @@
 
     if (!r.img && !r.manual) {
       return '<div class="drop" data-action="pick-file" tabindex="0" role="button">' +
-        '<span class="big">🧾</span><span class="t">영수증 사진 선택</span>' +
-        '<span class="s">폰 카메라로 찍거나 갤러리에서 고르세요</span>' +
+        '<span class="big">🧾</span><span class="t">영수증 사진</span>' +
+        '<span class="s">카메라로 바로 찍거나 앨범에서 고르세요</span>' +
         '</div>' +
+        '<div class="inline-actions receipt-pick">' +
+        '<button type="button" class="btn primary" data-action="pick-camera">📷 카메라로 바로 찍기</button>' +
+        '<button type="button" class="btn" data-action="pick-file">🖼️ 앨범에서 고르기</button>' +
+        '</div>' +
+        '<input id="receiptCamera" type="file" accept="image/*" capture="environment" hidden>' +
         '<input id="receiptFile" type="file" accept="image/*" hidden>' +
         '<div class="alert info">사진은 이 기기에서만 쓰이고, AI를 쓸 때만 선택한 제공자로 전송됩니다. 키와 데이터는 이 브라우저(localStorage)에만 저장돼요.</div>' +
         '<div class="inline-actions"><button type="button" class="btn" data-action="receipt-manual">AI 없이 직접 입력</button>' +
@@ -1252,7 +1257,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.5 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.5.1 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }
@@ -2076,6 +2081,11 @@
 
       /* 영수증 */
       case 'open-receipt': openReceiptModal(); break;
+      case 'pick-camera': {
+        var cam = document.getElementById('receiptCamera');
+        if (cam && e.target !== cam) cam.click();
+        break;
+      }
       case 'pick-file': {
         var input = document.getElementById('receiptFile');
         if (input && e.target !== input) input.click();
@@ -2222,7 +2232,7 @@
     var el = e.target;
     var action = el.getAttribute('data-action');
     if (!action) {
-      if (el.id === 'receiptFile') { onReceiptFile(el); return; }
+      if (el.id === 'receiptFile' || el.id === 'receiptCamera') { onReceiptFile(el); return; }
       if (el.id === 'importFile') { onImportFile(el); return; }
       return;
     }
@@ -2316,13 +2326,15 @@
   function onReceiptFile(input) {
     var file = input.files && input.files[0];
     if (!file) return;
-    if (!/^image\//.test(file.type)) { toast('이미지 파일을 선택해 주세요'); return; }
+    /* 안드로이드 카메라 촬영 파일은 type 이 빈 문자열로 넘어오기도 합니다. */
+    if (file.type && !/^image\//.test(file.type)) { toast('이미지 파일을 선택해 주세요'); return; }
     fileToDataURL(file).then(function (url) {
       ui.receipt.img = url;
       ui.receipt.mime = file.type || 'image/jpeg';
       ui.receipt.status = 'idle';
       ui.receipt.manual = false;
       ui.receipt.error = '';
+      input.value = '';
       renderReceiptModal();
       toast('사진을 불러왔습니다 · AI로 분석을 눌러 주세요');
     }).catch(function (err) { toast(err.message || '사진을 읽지 못했습니다'); });
