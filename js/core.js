@@ -839,6 +839,42 @@
     return state;
   }
 
+  /* 카드/통장 분류(그룹) 이름만 남긴 빈 그룹 목록 — 데이터 비우기용 */
+  function emptyCardGroups() {
+    return SAMPLE_GROUPS.map(function (g, i) {
+      return {
+        id: 'group-' + (i + 1),
+        name: g.name,
+        items: []
+      };
+    });
+  }
+
+  /* 카드/통장 분류만 남기고 가계부 데이터를 비웁니다.
+     테마와 설정(클라우드 연결 정보·Gemini 키·AI 제공자 등)은 그대로 보존합니다. */
+  function clearDataKeepCards(prevState, ym) {
+    var prev = (prevState && typeof prevState === 'object') ? prevState : {};
+    var targetYm = isYM(ym) ? ym : todayStr().slice(0, 7);
+    var settings = Object.assign(defaultSettings(), prev.settings || {});
+    settings.cloud = normalizeCloudSettings(prev.settings && prev.settings.cloud);
+    settings.defaultSalary = 0;
+    var months = {};
+    months[targetYm] = normalizeMonth(targetYm, {
+      ym: targetYm,
+      salary: 0,
+      fixedGroups: emptyCardGroups(),
+      txs: [],
+      assets: { deposit: 0, savings: 0, invest: 0, debt: 0 }
+    });
+    return normalizeState({
+      version: VERSION,
+      theme: THEMES.indexOf(prev.theme) >= 0 ? prev.theme : 'mint',
+      settings: settings,
+      months: months,
+      accounts: []
+    });
+  }
+
   /* ---------------------------------------------------------------- 내보내기 */
   var API = {
     VERSION: VERSION,
@@ -866,6 +902,8 @@
     groupReceiptItems: groupReceiptItems, receiptCheck: receiptCheck,
     addReceiptRows: addReceiptRows, applyReceiptSplit: applyReceiptSplit,
     copyFixedStructure: copyFixedStructure,
+    emptyCardGroups: emptyCardGroups,
+    clearDataKeepCards: clearDataKeepCards,
     sampleState: sampleState
   };
   return API;

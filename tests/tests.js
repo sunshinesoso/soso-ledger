@@ -292,6 +292,42 @@
     ok('샘플: 계좌 4개·잔액 계산', sample.accounts.length === 4 && C.accountsTotal(sample.accounts) > 0, C.accountsTotal(sample.accounts));
     ok('샘플: 연간 집계에서 12월 반영', C.annualSummary(2026, sample.months).totals.expense > 0, 'zero');
 
+    /* ---------------------------------------------------- 데이터 비우기(카드 분류만 남기기) */
+    var cardNames = ['국민카드', '현대카드', '롯데카드', '신한카드', '국민은행·보험대출', '농협7020', '나영국민', '주유·관리비·모임비·저축', '용돈·경조사·미용·청년도약·학자금'];
+    eq('비우기: emptyCardGroups 9개 이름', C.emptyCardGroups().map(function (g) { return g.name; }), cardNames);
+    ok('비우기: emptyCardGroups 항목 없음', C.emptyCardGroups().every(function (g) { return g.items.length === 0; }), C.emptyCardGroups());
+
+    var withSettings = C.sampleState();
+    withSettings.theme = 'pink';
+    withSettings.settings.geminiKey = 'AIzaTESTKEY';
+    withSettings.settings.geminiModel = 'gemini-2.5-pro';
+    withSettings.settings.aiProvider = 'ollama';
+    withSettings.settings.ollamaUrl = 'http://192.168.0.10:11434';
+    withSettings.settings.ollamaModel = 'qwen2.5vl:7b';
+    withSettings.settings.defaultMethod = '신한카드';
+    withSettings.settings.defaultSalary = 3200000;
+    withSettings.settings.cloud = C.normalizeCloudSettings({
+      enabled: true,
+      config: { apiKey: 'AIzaCFG', projectId: 'soso-home', appId: '1:2:web:3' },
+      ledgerId: 'soso-home', docId: 'ledger-soso-home', pinHash: 'hash123', includeKeys: true
+    });
+    var cleared = C.clearDataKeepCards(withSettings, '2026-12');
+    eq('비우기: 그룹 이름 9개 유지', cleared.months['2026-12'].fixedGroups.map(function (g) { return g.name; }), cardNames);
+    ok('비우기: 그룹 항목은 모두 빈 배열', cleared.months['2026-12'].fixedGroups.every(function (g) { return g.items.length === 0; }), cleared.months['2026-12'].fixedGroups);
+    eq('비우기: 지정한 한 달만 남음', Object.keys(cleared.months), ['2026-12']);
+    eq('비우기: 수입·지출 내역 비움', cleared.months['2026-12'].txs.length, 0);
+    eq('비우기: 월급 0', cleared.months['2026-12'].salary, 0);
+    eq('비우기: 예비비 통장 비움', cleared.accounts, []);
+    ok('비우기: 자산 0', cleared.months['2026-12'].assets.deposit === 0 && cleared.months['2026-12'].assets.savings === 0 && cleared.months['2026-12'].assets.invest === 0 && cleared.months['2026-12'].assets.debt === 0, cleared.months['2026-12'].assets);
+    eq('비우기: 테마 유지', cleared.theme, 'pink');
+    eq('비우기: Gemini 키·모델 유지', [cleared.settings.geminiKey, cleared.settings.geminiModel], ['AIzaTESTKEY', 'gemini-2.5-pro']);
+    eq('비우기: AI 제공자·Ollama 설정 유지', [cleared.settings.aiProvider, cleared.settings.ollamaUrl, cleared.settings.ollamaModel], ['ollama', 'http://192.168.0.10:11434', 'qwen2.5vl:7b']);
+    eq('비우기: 기본 결제수단 유지', cleared.settings.defaultMethod, '신한카드');
+    eq('비우기: 기본 월급은 0으로', cleared.settings.defaultSalary, 0);
+    eq('비우기: 클라우드 연결 정보 유지', [cleared.settings.cloud.enabled, cleared.settings.cloud.ledgerId, cleared.settings.cloud.docId, cleared.settings.cloud.pinHash, cleared.settings.cloud.includeKeys, cleared.settings.cloud.config && cleared.settings.cloud.config.projectId], [true, 'soso-home', 'ledger-soso-home', 'hash123', true, 'soso-home']);
+    eq('비우기: ym 없으면 이번 달 하나', Object.keys(C.clearDataKeepCards(withSettings).months).length, 1);
+    ok('비우기: 원본 상태는 변경 없음', withSettings.months['2026-12'].txs.length > 0 && withSettings.accounts.length === 4 && withSettings.settings.geminiKey === 'AIzaTESTKEY', [withSettings.months['2026-12'].txs.length, withSettings.accounts.length]);
+
     /* ---------------------------------------------------- 클라우드: firebaseConfig 파서 */
     var CL = root.SosoCloud;
     ok('클라우드: 모듈 로드', !!CL && CL.VERSION === '1.2.0', CL && CL.VERSION);
