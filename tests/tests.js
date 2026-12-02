@@ -328,6 +328,120 @@
     eq('비우기: ym 없으면 이번 달 하나', Object.keys(C.clearDataKeepCards(withSettings).months).length, 1);
     ok('비우기: 원본 상태는 변경 없음', withSettings.months['2026-12'].txs.length > 0 && withSettings.accounts.length === 4 && withSettings.settings.geminiKey === 'AIzaTESTKEY', [withSettings.months['2026-12'].txs.length, withSettings.accounts.length]);
 
+    /* ---------------------------------------------------- 영수증 AI: 모델 자동 이전·폴백 */
+    eq('AI 모델: 기본값은 gemini-3.5-flash-lite', C.defaultSettings().geminiModel, 'gemini-3.5-flash-lite');
+    eq('AI 모델: 기본 상수', C.DEFAULT_GEMINI_MODEL, 'gemini-3.5-flash-lite');
+    eq('AI 모델: 구형 2.5-flash는 최신 모델로', C.normalizeGeminiModel('gemini-2.5-flash'), 'gemini-3.5-flash-lite');
+    eq('AI 모델: 빈 값·공백·null은 최신 모델로',
+      [C.normalizeGeminiModel(''), C.normalizeGeminiModel('   '), C.normalizeGeminiModel(null), C.normalizeGeminiModel(undefined)],
+      ['gemini-3.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.5-flash-lite']);
+    eq('AI 모델: models/ 접두어 제거', C.normalizeGeminiModel('models/gemini-3.5-flash-lite'), 'gemini-3.5-flash-lite');
+    eq('AI 모델: 직접 고른 다른 모델은 그대로', C.normalizeGeminiModel('gemini-2.5-pro'), 'gemini-2.5-pro');
+
+    var migratedModel = C.normalizeState({ settings: { geminiModel: 'gemini-2.5-flash', geminiKey: 'AIzaX' } });
+    eq('정규화: 기기에 저장된 구형 모델을 자동 이전', migratedModel.settings.geminiModel, 'gemini-3.5-flash-lite');
+    ok('정규화: 모델을 옮겨도 API 키는 그대로', migratedModel.settings.geminiKey === 'AIzaX', migratedModel.settings);
+    eq('정규화: 모델이 아예 없으면 최신 모델', C.normalizeState({ settings: {} }).settings.geminiModel, 'gemini-3.5-flash-lite');
+
+    eq('AI 폴백: 시도 순서(저장 모델이 맨 앞, 나머지 후보)', C.geminiModelsToTry('gemini-2.5-flash'),
+      ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-2.5-flash-lite', 'gemini-1.5-flash']);
+    eq('AI 폴백: 후보 모델을 직접 지정하면 그것부터', C.geminiModelsToTry('gemini-3.8-flash'),
+      ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-1.5-flash']);
+    eq('AI 폴백: 마지막 후보를 지정해도 중복 없음', C.geminiModelsToTry('gemini-1.5-flash').length, 4);
+    ok('AI 폴백: 404는 모델 없음 오류', C.isModelUnavailableError(404, 'HTTP 404') === true);
+    ok('AI 폴백: "no longer available" 문구를 잡아냄',
+      C.isModelUnavailableError(400, 'Gemini 오류: This model models/gemini-2.5-flash is no longer available to new users.') === true);
+    ok('AI 폴백: 키 오류(400 API key not valid)는 폴백하지 않음',
+      C.isModelUnavailableError(400, 'Gemini 오류: API key not valid. Please pass a valid API key.') === false);
+    ok('AI 폴백: 할당량 초과(429)는 폴백하지 않음',
+      C.isModelUnavailableError(429, 'Gemini 오류: You exceeded your current quota, please check your plan') === false);
+    ok('AI 폴백: 503 과부하는 모델 문제가 아님', C.isModelUnavailableError(503, 'The model is overloaded') === false);
+
+    /* ---------------------------------------------------- 상호명 기반 큰 분류 추론 */
+    eq('상호명 분류: 고깃간, 구움 → 식비', C.inferCategoryFromStore('고깃간, 구움'), '식비');
+    eq('상호명 분류: 이소카페 → 식비', C.inferCategoryFromStore('이소카페'), '식비');
+    eq('상호명 분류: 김밥천국 → 식비', C.inferCategoryFromStore('김밥천국'), '식비');
+    eq('상호명 분류: 하나로마트 → 식비', C.inferCategoryFromStore('하나로마트'), '식비');
+    eq('상호명 분류: 튼튼약국 → 의료', C.inferCategoryFromStore('튼튼약국'), '의료');
+    eq('상호명 분류: 연세치과 → 의료', C.inferCategoryFromStore('연세치과의원'), '의료');
+    eq('상호명 분류: SK주유소 → 교통', C.inferCategoryFromStore('SK주유소'), '교통');
+    eq('상호명 분류: 공영주차장 → 교통', C.inferCategoryFromStore('공영주차장'), '교통');
+    eq('상호명 분류: 도시가스는 교통의 가스보다 주거·공과금', C.inferCategoryFromStore('대구도시가스'), '주거·공과금');
+    eq('상호명 분류: 준오헤어 → 의류·미용', C.inferCategoryFromStore('준오헤어'), '의류·미용');
+    eq('상호명 분류: 올리브영 → 의류·미용', C.inferCategoryFromStore('올리브영 동성로점'), '의류·미용');
+    eq('상호명 분류: 다이소 → 생필품', C.inferCategoryFromStore('다이소 대구점'), '생필품');
+    eq('상호명 분류: 모르는 가게·빈 값 → 기타',
+      [C.inferCategoryFromStore('알수없는가게'), C.inferCategoryFromStore(''), C.inferCategoryFromStore(null)],
+      ['기타', '기타', '기타']);
+
+    /* ---------------------------------------------------- AI JSON 해석(method·큰 분류) */
+    var case1Raw = JSON.stringify({
+      store: '고깃간, 구움', date: '2026-12-02', total: 99000, method: 'KB국민체크'
+    });
+    var case1 = C.parseReceiptPayload(case1Raw);
+    eq('사용자 영수증 1: 상호명', case1.store, '고깃간, 구움');
+    eq('사용자 영수증 1: 날짜', case1.date, '2026-12-02');
+    eq('사용자 영수증 1: 총액', case1.total, 99000);
+    eq('사용자 영수증 1: 결제수단 method', case1.method, 'KB국민체크');
+    eq('사용자 영수증 1: 품목이 비어도 식비 1줄',
+      case1.items.map(function (i) { return [i.amount, i.category]; }), [[99000, '식비']]);
+    var case1Rows = C.receiptRowsFromItems(case1.items);
+    eq('사용자 영수증 1: 저장 줄 1개·식비 99,000원', [case1Rows.length, case1Rows[0].category, case1Rows[0].amount], [1, '식비', 99000]);
+    var case1Saved = C.addReceiptRows(C.normalizeMonth('2026-12', { ym: '2026-12' }), {
+      date: case1.date, method: case1.method, memo: case1.store, rows: case1Rows
+    });
+    eq('사용자 영수증 1: 가계부에 1건(날짜·결제수단·상호명·큰 분류)',
+      [case1Saved.txs.length, case1Saved.txs[0].date, case1Saved.txs[0].method, case1Saved.txs[0].category, case1Saved.txs[0].amount],
+      [1, '2026-12-02', 'KB국민체크', '식비', 99000]);
+    ok('사용자 영수증 1: 메모에 상호명이 남음', case1Saved.txs[0].memo.indexOf('고깃간, 구움') === 0, case1Saved.txs[0].memo);
+    eq('사용자 영수증 1: 총액만 읽혀도 메모는 상호명만(중복 없음)', case1Saved.txs[0].memo, '고깃간, 구움');
+
+    var case2 = C.parseReceiptPayload({
+      store: '이소카페', date: '2026.12.2', total: '9,000원', method: '토스페이'
+    });
+    eq('사용자 영수증 2: 상호명·날짜(점 표기 정규화)·총액',
+      [case2.store, case2.date, case2.total], ['이소카페', '2026-12-02', 9000]);
+    eq('사용자 영수증 2: 결제수단 토스페이', case2.method, '토스페이');
+    var case2Rows = C.receiptRowsFromItems(case2.items);
+    eq('사용자 영수증 2: 식비 9,000원 1줄', [case2Rows.length, case2Rows[0].category, case2Rows[0].amount], [1, '식비', 9000]);
+
+    var multiItems = C.parseReceiptPayload({
+      store: '고깃간, 구움', total: 99000, method: '국민카드',
+      items: [
+        { name: '삼겹살', amount: 45000, category: '식비' },
+        { name: '목살', amount: 45000, category: '식비' },
+        { name: '공기밥', amount: 9000, category: '식비' }
+      ]
+    });
+    var multiRows = C.receiptRowsFromItems(multiItems.items);
+    eq('외식: 품목을 다 읽어도 큰 분류 식비 1줄로 묶임',
+      [multiRows.length, multiRows[0].category, multiRows[0].amount], [1, '식비', 99000]);
+
+    var catless = C.parseReceiptPayload({
+      store: '이소카페', total: 9000,
+      items: [{ name: '아메리카노', amount: 4500 }, { name: '케이크', amount: 4500, category: '간식' }]
+    });
+    eq('분류가 없거나 목록에 없는 품목은 상호명 분류로 채움',
+      catless.items.map(function (i) { return i.category; }), ['식비', '식비']);
+
+    var unknownStore = C.parseReceiptPayload({ store: '알수없는가게', total: 5000, items: [] });
+    eq('모르는 가게 + 품목 없음 → 기타 1줄',
+      [unknownStore.items.length, unknownStore.items[0].category, unknownStore.items[0].amount], [1, '기타', 5000]);
+
+    var partial = C.parseReceiptPayload({
+      store: '하나로마트', total: 30000,
+      items: [{ name: '대파', amount: 3000, category: '식비' }, { name: '키친타올', amount: 5000, category: '생필품' }]
+    });
+    eq('마트: 읽은 품목은 식비·생필품으로 나뉨',
+      C.receiptRowsFromItems(partial.items).map(function (r) { return r.category; }).sort(), ['생필품', '식비']);
+
+    var fenced = C.parseReceiptPayload('```json\n{"store":"이소카페","total":9000,"payment":"토스페이"}\n```');
+    eq('코드블록 JSON도 읽고 payment 필드도 결제수단으로', [fenced.total, fenced.method, fenced.store], [9000, '토스페이', '이소카페']);
+
+    var noTotal = C.parseReceiptPayload({ store: '이소카페', items: [{ name: '아메리카노', amount: 4500, category: '식비' }] });
+    eq('총액이 없으면 지어내지 않고 0으로 둠', noTotal.total, 0);
+    eq('총액이 없어도 읽은 품목은 유지', noTotal.items.length, 1);
+
     /* ---------------------------------------------------- 클라우드: firebaseConfig 파서 */
     var CL = root.SosoCloud;
     ok('클라우드: 모듈 로드', !!CL && CL.VERSION === '1.2.0', CL && CL.VERSION);
@@ -630,10 +744,72 @@
     });
   }
 
+  /* ================================================================ Gemini 모델 폴백 테스트
+     실제 API 대신 가짜 호출로 '모델을 쓸 수 없음 → 다음 모델', '키 오류 → 즉시 중단'을 확인합니다. */
+
+  function runGeminiFallbackTests() {
+    var C = root.SosoCore;
+    var MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-2.5-flash-lite', 'gemini-1.5-flash'];
+
+    function modelError(status, message) {
+      var e = new Error(message);
+      e.status = status;
+      return e;
+    }
+
+    var calls = [];
+    return C.tryGeminiModels(MODELS, function (model) {
+      calls.push(model);
+      if (model === 'gemini-3.5-flash-lite') {
+        return Promise.reject(modelError(404, 'Gemini 오류: This model models/gemini-3.5-flash-lite is no longer available to new users.'));
+      }
+      return Promise.resolve('{"store":"이소카페"}');
+    }).then(function (res) {
+      eq('AI 폴백: 첫 모델이 404면 다음 모델로 재시도', calls, ['gemini-3.5-flash-lite', 'gemini-3.8-flash']);
+      eq('AI 폴백: 성공한 모델을 돌려줌', res.model, 'gemini-3.8-flash');
+      eq('AI 폴백: 결과·시도 횟수', [res.text, res.attempts], ['{"store":"이소카페"}', 2]);
+
+      var allCalls = [];
+      return C.tryGeminiModels(MODELS, function (model) {
+        allCalls.push(model);
+        return Promise.reject(modelError(404, 'Gemini 오류: model not found'));
+      }).then(function () {
+        ok('AI 폴백: 모두 실패하면 거부됨', false, 'resolve');
+      }, function (err) {
+        eq('AI 폴백: 모든 후보를 순서대로 시도', allCalls, MODELS);
+        ok('AI 폴백: 모두 실패 안내에 모델 목록',
+          /모두 사용할 수 없어요/.test(err.message) && err.message.indexOf('gemini-1.5-flash') >= 0, err.message);
+      });
+    }).then(function () {
+      var keyCalls = [];
+      return C.tryGeminiModels(MODELS, function (model) {
+        keyCalls.push(model);
+        return Promise.reject(modelError(400, 'Gemini 오류: API key not valid. Please pass a valid API key.'));
+      }).then(function () {
+        ok('AI 폴백: 키 오류는 폴백하지 않음', false, 'resolve');
+      }, function (err) {
+        eq('AI 폴백: 키 오류면 한 번만 호출', keyCalls, ['gemini-3.5-flash-lite']);
+        ok('AI 폴백: 키 오류 메시지를 그대로 전달', /API key not valid/.test(err.message), err.message);
+      });
+    }).then(function () {
+      var okCalls = [];
+      return C.tryGeminiModels(MODELS, function (model) {
+        okCalls.push(model);
+        return '{"total":99000}';
+      }).then(function (res) {
+        eq('AI 폴백: 첫 모델이 되던 호출은 한 번만', [okCalls.length, res.model, res.attempts], [1, 'gemini-3.5-flash-lite', 1]);
+      });
+    });
+  }
+
   function runAll() {
     try { run(); }
     catch (e) { results.push({ name: '계산 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) }); }
-    return runEngineTests()
+    return runGeminiFallbackTests()
+      .catch(function (e) {
+        results.push({ name: 'AI 폴백 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) });
+      })
+      .then(function () { return runEngineTests(); })
       .catch(function (e) {
         results.push({ name: '동기화 엔진 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) });
       })

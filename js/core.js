@@ -19,6 +19,14 @@
   var INCOME_CATEGORIES = ['급여', '부수입', '이자', '기타수입'];
   var FIXED_CATEGORY = '고정지출';
 
+  /* 영수증 AI(Gemini) 모델 — 2026년에 새로 만든 API 키는 구형 모델을 404로 막습니다. */
+  var DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+  var RETIRED_GEMINI_MODELS = ['gemini-2.5-flash'];
+  /* 호출이 '모델 없음'으로 실패하면 이 순서로 다시 시도합니다. */
+  var GEMINI_MODEL_CANDIDATES = [
+    'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-2.5-flash-lite', 'gemini-1.5-flash'
+  ];
+
   /* 빠른 입력 모드의 원터치 칩 — 라벨은 짧게, 저장은 기존 카테고리로(통계 호환) */
   var QUICK_CATEGORIES = [
     { label: '식비', category: '식비', emoji: '🍚', memo: '' },
@@ -137,7 +145,7 @@
     return {
       geminiKey: '',
       aiProvider: 'gemini',
-      geminiModel: 'gemini-2.5-flash',
+      geminiModel: DEFAULT_GEMINI_MODEL,
       ollamaUrl: 'http://localhost:11434',
       ollamaModel: 'qwen2.5vl:7b',
       defaultMethod: '국민카드',
@@ -222,6 +230,8 @@
       accounts: []
     };
     out.settings.cloud = normalizeCloudSettings(s.settings && s.settings.cloud);
+    /* 예전에 저장된 구형 모델(또는 빈 값)은 최신 모델로 조용히 옮깁니다 */
+    out.settings.geminiModel = normalizeGeminiModel(out.settings.geminiModel);
     var months = s.months || {};
     Object.keys(months).forEach(function (k) {
       out.months[k] = normalizeMonth(k, months[k]);
@@ -508,6 +518,160 @@
     return out;
   }
 
+  /* ---------------------------------------------------------------- 영수증 AI 모델 */
+  /* 저장된 모델명을 정리합니다. 비었거나 더 이상 쓸 수 없는 모델이면 최신 기본값으로. */
+  function normalizeGeminiModel(model) {
+    var m = String(model == null ? '' : model).trim().replace(/^models\//, '');
+    if (!m) return DEFAULT_GEMINI_MODEL;
+    if (RETIRED_GEMINI_MODELS.indexOf(m) >= 0) return DEFAULT_GEMINI_MODEL;
+    return m;
+  }
+
+  /* 저장된 모델을 맨 앞에 두고, 실패했을 때 시도할 후보를 이어 붙입니다. */
+  function geminiModelsToTry(model) {
+    var list = [normalizeGeminiModel(model)];
+    GEMINI_MODEL_CANDIDATES.forEach(function (m) {
+      if (list.indexOf(m) < 0) list.push(m);
+    });
+    return list;
+  }
+
+  /* 모델 자체를 쓸 수 없어서 난 오류인지 판단합니다(키 오류·할당량 오류와 구분).
+     구글은 404 NOT_FOUND 또는 "... is no longer available to new users" 문구로 알려 줍니다. */
+  function isModelUnavailableError(status, message) {
+    if (Number(status) === 404) return true;
+    var msg = String(message == null ? '' : message).toLowerCase();
+    return /not[\s_-]?found|no longer available|not available|not supported|unsupported|deprecated|decommissioned|does not exist|invalid model|모델을 찾을 수 없|지원하지 않|더 이상 사용할 수 없/.test(msg);
+  }
+
+  /* 모델 후보를 차례로 시도합니다. '모델을 쓸 수 없음' 오류일 때만 다음 후보로 넘어가고,
+     성공하면 { model: 실제로 성공한 모델, text: 결과, attempts: 시도 횟수 }를 돌려줍니다.
+     call(model, index) 은 문자열 또는 Promise를 반환합니다. */
+  function tryGeminiModels(models, call, opts) {
+    var list = (Array.isArray(models) ? models : []).slice();
+    var o = opts || {};
+    var lastErr = null;
+
+    function attempt(i) {
+      if (i >= list.length) {
+        var base = (lastErr && lastErr.message) ? lastErr.message : 'Gemini 호출에 실패했습니다.';
+        var err = new Error(base + ' (모델 ' + list.join(', ') + ' 모두 사용할 수 없어요 — 설정에서 Gemini 모델을 확인해 주세요)');
+        err.tries = list.length;
+        err.unavailable = true;
+        return Promise.reject(err);
+      }
+      var model = list[i];
+      return Promise.resolve().then(function () {
+        return call(model, i);
+      }).then(function (text) {
+        return { model: model, text: text, attempts: i + 1 };
+      }, function (err) {
+        if (!isModelUnavailableError(err && err.status, err && err.message)) throw err;
+        lastErr = err;
+        if (typeof o.onUnavailable === 'function') {
+          try { o.onUnavailable(model, err); } catch (e) { /* 무시 */ }
+        }
+        return attempt(i + 1);
+      });
+    }
+
+    return attempt(0);
+  }
+
+  /* ---------------------------------------------------------------- 상호명 → 큰 분류 */
+  /* 영수증 품목을 다 읽지 못해도 상호명만으로 큰 분류 한 줄은 남기기 위한 규칙.
+     위에서부터 먼저 맞는 규칙을 씁니다(예: '도시가스'는 교통의 '가스'보다 먼저 주거·공과금). */
+  var STORE_CATEGORY_RULES = [
+    { category: '의료', words: ['약국', '병원', '의원', '치과', '한의원', '내과', '소아과', '피부과', '정형외과', '안과', '이비인후과', '의료', '클리닉'] },
+    { category: '주거·공과금', words: ['도시가스', '전기', '수도', '관리비', '공과금', '임대'] },
+    { category: '교통', words: ['주유소', '주유', '오일', '가스', '주차', '택시', '버스', '지하철', '기차', '카센터', '정비', '세차', '통행료', '하이패스', '대리운전'] },
+    { category: '의류·미용', words: ['미용', '헤어', '네일', '올리브영', '화장품', '의류', '패션', '세탁', '이발'] },
+    { category: '생필품', words: ['다이소', '철물', '생필품', '생활용품'] },
+    { category: '교육', words: ['학원', '교재', '서점', '문구', '교육'] },
+    { category: '여가', words: ['영화', '노래방', 'pc방', '여행', '숙박', '호텔', '펜션', '캠핑', '수영장'] },
+    { category: '식비', words: ['고깃간', '구움', '고기', '식당', '카페', '커피', '베이커리', '빵', '치킨', '피자', '분식', '반찬', '푸드', '마트', '국밥', '김밥', '떡볶이', '정육', '식품', '레스토랑', '주점', '호프', '도시락', '샐러드', '한식', '중식', '일식', '양식', '뷔페'] }
+  ];
+
+  function inferCategoryFromStore(store) {
+    var name = String(store == null ? '' : store).toLowerCase().replace(/\s+/g, '');
+    if (!name) return '기타';
+    for (var i = 0; i < STORE_CATEGORY_RULES.length; i++) {
+      var words = STORE_CATEGORY_RULES[i].words;
+      for (var j = 0; j < words.length; j++) {
+        if (name.indexOf(words[j].toLowerCase()) >= 0) return STORE_CATEGORY_RULES[i].category;
+      }
+    }
+    return '기타';
+  }
+
+  /* AI 답변에서 JSON 객체만 꺼냅니다(코드블록·설명이 섞여도). */
+  function extractJson(text) {
+    var s = String(text == null ? '' : text).trim();
+    s = s.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+    var start = s.indexOf('{');
+    var end = s.lastIndexOf('}');
+    if (start >= 0 && end > start) s = s.slice(start, end + 1);
+    return JSON.parse(s);
+  }
+
+  function normalizeReceiptDate(v) {
+    var m = /^(\d{4})[-./](\d{1,2})[-./](\d{1,2})/.exec(String(v == null ? '' : v).trim());
+    if (!m) return '';
+    return m[1] + '-' + pad2(Number(m[2])) + '-' + pad2(Number(m[3]));
+  }
+
+  /* AI가 준 JSON(문자열)에서 영수증 한 장을 뽑습니다.
+     품목을 못 읽어도 상호명·총액만 있으면 큰 분류 1줄로 살립니다. */
+  function parseReceiptPayload(raw) {
+    var data;
+    if (typeof raw === 'string') {
+      data = extractJson(raw);
+    } else {
+      data = raw;
+    }
+    if (!data || typeof data !== 'object') data = {};
+
+    var store = String(data.store || data.storeName || data.merchant || '').trim();
+    var inferred = inferCategoryFromStore(store);
+
+    var items = (Array.isArray(data.items) ? data.items : []).map(function (it) {
+      var o = it || {};
+      var category = String(o.category || o.cat || '').trim();
+      if (EXPENSE_CATEGORIES.indexOf(category) < 0) category = '기타';
+      if (category === '기타' && inferred !== '기타') category = inferred;
+      return {
+        name: String(o.name || o.item || '품목'),
+        amount: Math.abs(num(o.amount != null ? o.amount : o.price)),
+        category: category
+      };
+    }).filter(function (it) { return it.amount > 0; });
+
+    var total = Math.abs(num(data.total));
+    if (!items.length && total > 0) {
+      /* 품목을 못 읽었어도 총액은 살립니다 — 상호명으로 큰 분류를 정해 1줄 */
+      items = [{ name: '영수증 합계', amount: total, category: inferred }];
+    }
+
+    return {
+      store: store,
+      date: normalizeReceiptDate(data.date),
+      total: total,
+      method: String(data.method || data.payment || data.paymentMethod || data.card || '').trim(),
+      items: items
+    };
+  }
+
+  /* 품목 목록 → 영수증 모달의 줄(카테고리별 합계). */
+  function receiptRowsFromItems(items) {
+    return groupReceiptItems(items).map(function (g) {
+      return {
+        category: g.category,
+        name: g.names.length > 3 ? (g.names.slice(0, 3).join('·') + ' 외 ' + (g.names.length - 3) + '개') : g.names.join('·'),
+        amount: g.amount
+      };
+    });
+  }
+
   /* ---------------------------------------------------------------- 영수증 분할 */
   function groupReceiptItems(items) {
     var map = {};
@@ -546,13 +710,15 @@
     var method = o.method || '';
     var memoPrefix = o.memo || '';
     var newTxs = rows.map(function (r, i) {
-      var memo = r.memo || r.name || '';
+      var name = r.memo || r.name || '';
+      /* 품목 대신 '영수증 합계'만 읽힌 경우 상호명과 겹치므로 상호명만 메모로 둡니다 */
+      var memo = (name === '영수증 합계' && memoPrefix) ? memoPrefix : (memoPrefix ? (memoPrefix + ' ' + name).trim() : name);
       return {
         id: uid('tx'),
         date: date,
         type: 'expense',
         category: r.category || '기타',
-        memo: memoPrefix ? (memoPrefix + ' ' + memo).trim() : memo,
+        memo: memo,
         amount: Math.abs(num(r.amount)),
         method: method,
         source: 'receipt',
@@ -901,6 +1067,13 @@
     accountSeries: accountSeries, netWorth: netWorth, assetSeries: assetSeries,
     groupReceiptItems: groupReceiptItems, receiptCheck: receiptCheck,
     addReceiptRows: addReceiptRows, applyReceiptSplit: applyReceiptSplit,
+    DEFAULT_GEMINI_MODEL: DEFAULT_GEMINI_MODEL,
+    GEMINI_MODEL_CANDIDATES: GEMINI_MODEL_CANDIDATES,
+    normalizeGeminiModel: normalizeGeminiModel, geminiModelsToTry: geminiModelsToTry,
+    isModelUnavailableError: isModelUnavailableError, tryGeminiModels: tryGeminiModels,
+    inferCategoryFromStore: inferCategoryFromStore,
+    extractJson: extractJson, parseReceiptPayload: parseReceiptPayload,
+    receiptRowsFromItems: receiptRowsFromItems,
     copyFixedStructure: copyFixedStructure,
     emptyCardGroups: emptyCardGroups,
     clearDataKeepCards: clearDataKeepCards,

@@ -958,18 +958,29 @@
 
   /* ---------------------------------------------------------------- 영수증 AI */
   var AI_PROMPT = [
-    '너는 한국 마트·편의점 영수증을 읽는 가계부 도우미다.',
-    '이미지의 영수증에서 구매 품목을 한 줄씩 읽고 아래 JSON만 출력해라. 설명이나 코드블록 표시 없이 JSON 객체만.',
+    '너는 한국 가계부 앱 "소소 가계부"의 영수증 인식 도우미다.',
+    '사진 속 영수증 한 장을 읽고 아래 JSON만 출력해라. 설명이나 코드블록 표시 없이 JSON 객체 하나만.',
     '',
-    '{"store":"가게 이름","date":"YYYY-MM-DD","total":영수증 총 결제금액(정수),"items":[{"name":"품목명","amount":금액(정수),"category":"카테고리"}]}',
+    '{"store":"상호명","date":"YYYY-MM-DD","total":총 결제금액(정수),"method":"결제수단","items":[{"name":"품목명","amount":금액(정수),"category":"큰 분류"}]}',
     '',
-    '규칙:',
-    '- 품목은 영수증에 찍힌 줄 단위로 모두 넣는다. 봉투·할인·적립 줄은 품목이 아니므로 빼고, 할인은 해당 품목 금액에 반영한다.',
+    '가장 중요한 것:',
+    '- 품목을 한 줄씩 다 읽지 못해도 된다. 대신 상호명(store)·날짜(date)·최종 결제금액(total)·결제수단(method)은 반드시 채운다.',
+    '- total 은 영수증의 최종 결제금액이다(할인·부가세 반영, 숫자만, 원 단위 정수).',
+    '- 품목이 흐리거나 안 보여도 total 은 절대 비우지 않는다. 그럴 때는 items 에 {"name":"상호명 또는 영수증 합계","amount":total,"category":"큰 분류"} 한 줄만 넣는다.',
+    '',
+    '큰 분류(category) 규칙 — 품목이 잘 안 보이면 상호명만 보고 정한다:',
+    '- 식당·고깃집·카페·분식·베이커리·치킨·피자·반찬·마트·정육·식품점 → 식비',
+    '- 편의점·세제·화장지·생필품점·다이소 → 생필품',
+    '- 주유소·주차·택시·버스 → 교통, 약국·병원·의원·치과 → 의료',
+    '- 미용실·헤어·네일·화장품점 → 의류·미용, 그 밖에 애매하면 기타',
     '- category 는 다음 중 하나만 쓴다: 식비, 생필품, 교통, 주거·공과금, 통신, 교육, 의료, 보험, 여가, 의류·미용, 경조사, 자녀, 기타.',
-    '- 먹는 것(식재료·음료·간식·과일·정육·반찬)은 식비, 세제·화장지·샴푸·주방용품·생활잡화는 생필품으로 나눈다.',
-    '- 금액은 원 단위 정수. 품목 금액을 모르면 총액을 1개 품목으로 넣는다.',
-    '- 정보가 흐릿하면 가장 비슷하게 읽고, 확실하지 않은 품목은 이름 뒤에 "?"를 붙인다.',
-    '- date 는 영수증 날짜. 없으면 오늘 날짜.'
+    '',
+    '외식 업종(식당·고깃집·카페·분식 등)은 품목을 세세하게 쪼개지 말고 total 전체를 식비 한 줄로 반환해도 된다.',
+    '마트·편의점처럼 여러 분류가 섞이는 곳만 품목별로 나누고, 먹는 것은 식비·생활잡화는 생필품으로 나눠 적는다.',
+    '',
+    'method(결제수단)는 승인 정보에서 읽는다. 예: "KB국민체크", "국민카드", "신한카드", "토스페이", "카카오페이", "현금". 모르면 빈 문자열 "".',
+    'store 는 간판에 적힌 상호명 그대로(지점명 포함 가능). date 는 승인 일시의 날짜, 없으면 오늘 날짜.',
+    '품목 금액은 원 단위 정수. 봉투·할인·적립 줄은 품목이 아니므로 빼고, 할인은 해당 품목 금액에 반영한다.'
   ].join('\n');
 
   function fileToDataURL(file) {
@@ -981,42 +992,18 @@
     });
   }
 
-  function extractJson(text) {
-    var s = String(text || '').trim();
-    s = s.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
-    var start = s.indexOf('{');
-    var end = s.lastIndexOf('}');
-    if (start >= 0 && end > start) s = s.slice(start, end + 1);
-    return JSON.parse(s);
+  /* 영수증 JSON 해석·줄 묶기는 core.js에 있습니다(자동 테스트 대상). */
+  function parseReceiptPayload(raw) { return C.parseReceiptPayload(raw); }
+  function receiptRowsFromItems(items) { return C.receiptRowsFromItems(items); }
+
+  function geminiEndpoint(model, key) {
+    return 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) +
+      ':generateContent?key=' + encodeURIComponent(key);
   }
 
-  function parseReceiptPayload(raw) {
-    var data = typeof raw === 'string' ? extractJson(raw) : raw;
-    var items = Array.isArray(data.items) ? data.items : [];
-    items = items.map(function (it) {
-      return {
-        name: String((it && (it.name || it.item)) || '품목'),
-        amount: Math.abs(C.num(it && it.amount)),
-        category: String((it && it.category) || '기타')
-      };
-    }).filter(function (it) { return it.amount > 0; });
-    if (!items.length && C.num(data.total) > 0) {
-      items = [{ name: '영수증 합계', amount: C.num(data.total), category: '기타' }];
-    }
-    return {
-      store: String(data.store || ''),
-      date: /^\d{4}-\d{2}-\d{2}$/.test(String(data.date || '')) ? data.date : '',
-      total: Math.abs(C.num(data.total)),
-      items: items
-    };
-  }
-
-  function analyzeWithGemini(base64, mime) {
-    var s = state.settings;
-    if (!s.geminiKey) return Promise.reject(new Error('설정에서 Gemini API 키를 먼저 넣어 주세요.'));
-    var model = s.geminiModel || 'gemini-2.5-flash';
-    var url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(s.geminiKey);
-    return fetch(url, {
+  /* 모델 한 개를 호출합니다. 실패하면 상태 코드와 원문 메시지를 붙인 오류를 던집니다. */
+  function callGeminiModel(model, base64, mime, key) {
+    return fetch(geminiEndpoint(model, key), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1024,16 +1011,49 @@
         generationConfig: { temperature: 0.1, response_mime_type: 'application/json' }
       })
     }).then(function (res) {
-      return res.json().then(function (json) {
+      return res.text().then(function (body) {
+        var json = null;
+        try { json = body ? JSON.parse(body) : null; } catch (e) { json = null; }
         if (!res.ok) {
-          var msg = (json && json.error && json.error.message) || ('HTTP ' + res.status);
-          throw new Error('Gemini 오류: ' + msg);
+          var apiErr = (json && json.error) || {};
+          var msg = apiErr.message || (body ? String(body).slice(0, 180) : ('HTTP ' + res.status));
+          var err = new Error('Gemini 오류: ' + msg);
+          err.status = res.status;
+          err.apiStatus = apiErr.status || '';
+          throw err;
         }
+        if (!json) throw new Error('Gemini 응답을 읽지 못했습니다(HTTP ' + res.status + '). 잠시 뒤 다시 시도해 주세요.');
         var parts = (json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts) || [];
         var text = parts.map(function (p) { return p.text || ''; }).join('');
         if (!text) throw new Error('Gemini가 빈 답변을 보냈습니다. 사진을 다시 찍어 보세요.');
         return text;
       });
+    });
+  }
+
+  function analyzeWithGemini(base64, mime) {
+    var s = state.settings;
+    if (!s.geminiKey) return Promise.reject(new Error('설정에서 Gemini API 키를 먼저 넣어 주세요.'));
+
+    /* 저장된 모델이 구형(2.5-flash)이거나 비었으면 호출 전에 최신 모델로 바꿔 둡니다. */
+    var saved = C.normalizeGeminiModel(s.geminiModel);
+    if (s.geminiModel !== saved) {
+      s.geminiModel = saved;
+      persist();
+    }
+
+    var models = C.geminiModelsToTry(saved);
+
+    return C.tryGeminiModels(models, function (model) {
+      return callGeminiModel(model, base64, mime, s.geminiKey);
+    }).then(function (res) {
+      /* 폴백 모델로 성공했으면 그 모델을 다음부터 씁니다. */
+      if (state.settings.geminiModel !== res.model) {
+        state.settings.geminiModel = res.model;
+        persist();
+        toast('Gemini 모델을 ' + res.model + '로 바꿔 분석했습니다');
+      }
+      return res.text;
     });
   }
 
@@ -1059,16 +1079,6 @@
       method: state.settings.defaultMethod || '', store: '', status: 'idle', error: '', manual: false
     };
     renderReceiptModal();
-  }
-
-  function receiptRowsFromItems(items) {
-    return C.groupReceiptItems(items).map(function (g) {
-      return {
-        category: g.category,
-        name: g.names.length > 3 ? (g.names.slice(0, 3).join('·') + ' 외 ' + (g.names.length - 3) + '개') : g.names.join('·'),
-        amount: g.amount
-      };
-    });
   }
 
   function receiptModalBody() {
@@ -1168,6 +1178,7 @@
       ui.receipt.total = parsed.total || '';
       if (parsed.store) ui.receipt.store = parsed.store;
       if (parsed.date) ui.receipt.date = parsed.date;
+      if (parsed.method) ui.receipt.method = parsed.method;
       ui.receipt.status = 'ready';
       renderReceiptModal();
       toast('품목 ' + parsed.items.length + '개를 ' + ui.receipt.rows.length + '줄로 나눴습니다');
@@ -1222,10 +1233,11 @@
       '</div></div>' +
       '<div class="form-grid">' +
       '<div class="field full"><label for="setGeminiKey">Gemini API 키</label><input id="setGeminiKey" type="password" data-action="set-gemini-key" value="' + esc(s.geminiKey) + '" placeholder="AIza… (기본은 이 브라우저에만 저장)" autocomplete="off"></div>' +
-      '<div class="field"><label for="setGeminiModel">Gemini 모델</label><input id="setGeminiModel" type="text" data-action="set-gemini-model" value="' + esc(s.geminiModel) + '" placeholder="gemini-2.5-flash"></div>' +
+      '<div class="field"><label for="setGeminiModel">Gemini 모델</label><input id="setGeminiModel" type="text" data-action="set-gemini-model" value="' + esc(s.geminiModel) + '" placeholder="gemini-3.5-flash-lite"></div>' +
       '<div class="field"><label for="setOllamaUrl">Ollama 주소</label><input id="setOllamaUrl" type="text" data-action="set-ollama-url" value="' + esc(s.ollamaUrl) + '" placeholder="http://localhost:11434"></div>' +
       '<div class="field full"><label for="setOllamaModel">Ollama 비전 모델</label><input id="setOllamaModel" type="text" data-action="set-ollama-model" value="' + esc(s.ollamaModel) + '" placeholder="qwen2.5vl:7b"></div>' +
       '</div>' +
+      '<p class="tiny">모델은 <span class="kbd">gemini-3.5-flash-lite</span>를 권장합니다. 새로 발급한 API 키는 예전 모델(gemini-2.5-flash)을 쓸 수 없어서, 그 모델이 저장돼 있으면 자동으로 바꾸고, 호출이 실패하면 gemini-3.8-flash → gemini-2.5-flash-lite → gemini-1.5-flash 순서로 다시 시도합니다.</p>' +
       '<p>키는 이 브라우저에만 저장되고 서버로 보내지 않습니다. 집 PC의 Ollama는 <span class="kbd">OLLAMA_ORIGINS</span> 설정이 필요할 수 있어요. 폰에서 쓰려면 같은 와이파이의 PC 주소(예: http://192.168.0.10:11434)를 넣으세요.</p></div>' +
 
       '<div class="settings-section"><h3>데이터 백업</h3><p>JSON 파일은 만일을 대비한 사본입니다. 클라우드 동기화를 켜면 PC·폰이 자동으로 맞춰지고, 끄면 이 기기 브라우저에만 저장됩니다.</p>' +
@@ -2251,7 +2263,7 @@
       case 'set-salary': state.settings.defaultSalary = C.num(el.value); el.value = state.settings.defaultSalary ? C.won(state.settings.defaultSalary) : ''; persist(); break;
       case 'set-method': state.settings.defaultMethod = el.value.trim(); persist(); break;
       case 'set-gemini-key': state.settings.geminiKey = el.value.trim(); persist(); toast('Gemini 키를 저장했습니다'); break;
-      case 'set-gemini-model': state.settings.geminiModel = el.value.trim() || 'gemini-2.5-flash'; persist(); break;
+      case 'set-gemini-model': state.settings.geminiModel = C.normalizeGeminiModel(el.value); el.value = state.settings.geminiModel; persist(); break;
       case 'set-ollama-url': state.settings.ollamaUrl = el.value.trim() || 'http://localhost:11434'; persist(); break;
       case 'set-ollama-model': state.settings.ollamaModel = el.value.trim() || 'qwen2.5vl:7b'; persist(); break;
       case 'cloud-include-keys': state.settings.cloud.includeKeys = !!el.checked; persist(); break;
