@@ -63,19 +63,17 @@ self.addEventListener('fetch', function (event) {
   }
 
   event.respondWith(
-    caches.match(req).then(function (hit) {
-      if (hit) {
-        fetch(req).then(function (res) {
-          if (res && res.ok) caches.open(CACHE_NAME).then(function (c) { c.put(req, res.clone()); });
-        }).catch(function () { /* 오프라인 */ });
-        return hit;
+    fetch(req).then(function (res) {
+      /* 온라인이면 항상 새 파일을 받고, 받은 것을 캐시에 넣어 둡니다(오프라인 대비).
+         이렇게 해야 새 버전을 받은 뒤 바로 다음 로드에 반영됩니다. */
+      if (res && res.ok) {
+        var copy = res.clone();
+        caches.open(CACHE_NAME).then(function (c) { c.put(req, copy); });
       }
-      return fetch(req).then(function (res) {
-        if (res && res.ok) {
-          var copy = res.clone();
-          caches.open(CACHE_NAME).then(function (c) { c.put(req, copy); });
-        }
-        return res;
+      return res;
+    }).catch(function () {
+      return caches.match(req).then(function (hit) {
+        return hit || Response.error();   /* 오프라인 + 캐시에 없음 → 원래대로 실패 */
       });
     })
   );
