@@ -1,10 +1,11 @@
 /*! 소소 가계부 서비스워커 — 정적 파일 캐시로 오프라인에서도 열립니다. */
-var CACHE_NAME = 'soso-ledger-v1.1.0';
+var CACHE_NAME = 'soso-ledger-v1.2.0';
 var PRECACHE = [
   './',
   './index.html',
   './css/style.css',
   './js/core.js',
+  './js/cloud.js',
   './js/app.js',
   './manifest.json',
   './icons/icon.svg',
@@ -40,8 +41,11 @@ self.addEventListener('fetch', function (event) {
   if (req.method !== 'GET') return;
 
   var url = new URL(req.url);
-  /* AI API 등 다른 출처 요청은 그대로 보낸다 */
+  /* 다른 출처 요청은 캐시로 가로채지 않고 그대로 네트워크로 보냅니다.
+     (Firebase SDK: www.gstatic.com, Firestore: firestore.googleapis.com, Gemini API 등)
+     동기화는 항상 최신 응답이 필요하므로 외부 요청을 캐시하면 안 됩니다. */
   if (url.origin !== self.location.origin) return;
+  if (/firestore\.googleapis\.com$|gstatic\.com$|googleapis\.com$/.test(url.hostname)) return;
 
   if (req.mode === 'navigate') {
     event.respondWith(

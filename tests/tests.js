@@ -292,6 +292,100 @@
     ok('샘플: 계좌 4개·잔액 계산', sample.accounts.length === 4 && C.accountsTotal(sample.accounts) > 0, C.accountsTotal(sample.accounts));
     ok('샘플: 연간 집계에서 12월 반영', C.annualSummary(2026, sample.months).totals.expense > 0, 'zero');
 
+    /* ---------------------------------------------------- 클라우드: firebaseConfig 파서 */
+    var CL = root.SosoCloud;
+    ok('클라우드: 모듈 로드', !!CL && CL.VERSION === '1.2.0', CL && CL.VERSION);
+
+    var pasted = '// Firebase 콘솔에서 복사\nconst firebaseConfig = {\n  apiKey: "AIzaSyTESTKEY1234",\n  authDomain: "soso-home.firebaseapp.com",\n  projectId: "soso-home",\n  storageBucket: "soso-home.firebasestorage.app",\n  messagingSenderId: "1234567890",\n  appId: "1:1234567890:web:abcdef"\n};';
+    var p1 = CL.parseFirebaseConfig(pasted);
+    ok('클라우드: const firebaseConfig 코드 파싱',
+      p1.ok && p1.config.apiKey === 'AIzaSyTESTKEY1234' && p1.config.projectId === 'soso-home' && p1.config.appId === '1:1234567890:web:abcdef', p1);
+    eq('클라우드: 값 안의 https:// 를 주석으로 먹지 않음', p1.config.authDomain, 'soso-home.firebaseapp.com');
+    eq('클라우드: 파싱 출처(js)', p1.source, 'js');
+
+    var p2 = CL.parseFirebaseConfig('{"apiKey":"k","authDomain":"a.firebaseapp.com","projectId":"p1","appId":"1:2:web:3"}');
+    ok('클라우드: JSON 형태 파싱', p2.ok && p2.config.projectId === 'p1' && p2.source === 'json', p2);
+
+    var loose = "// 복사한 코드\nconst firebaseConfig = {\n  apiKey: 'AIza_low',\n  authDomain: 'x.firebaseapp.com',\n  projectId: 'x-home',\n  appId: '1:9:web:9',\n};\n/* 끝 */\nfirebase.initializeApp(firebaseConfig);";
+    var p3 = CL.parseFirebaseConfig(loose);
+    ok('클라우드: 작은따옴표·끝 쉼표·주석·initializeApp 감싼 코드',
+      p3.ok && p3.config.apiKey === 'AIza_low' && p3.config.projectId === 'x-home', p3);
+
+    var p4 = CL.parseFirebaseConfig('apiKey=AIza_line\nprojectId: line-home\nappId: "1:5:web:5"');
+    ok('클라우드: 키:값 줄 형태', p4.ok && p4.config.projectId === 'line-home' && p4.source === 'lines', p4);
+
+    var p5 = CL.parseFirebaseConfig('그냥 글자');
+    ok('클라우드: 잘못된 입력은 안내 문구', !p5.ok && /firebaseConfig/.test(p5.error), p5);
+    var p6 = CL.parseFirebaseConfig('{"projectId":"p"}');
+    ok('클라우드: 빠진 항목 알려주기', !p6.ok && p6.missing.indexOf('apiKey') >= 0 && p6.error.indexOf('apiKey') >= 0, p6);
+
+    /* ---------------------------------------------------- 클라우드: 공유 ID·비밀번호·경로 */
+    eq('클라우드: 공유 ID 정리', CL.normalizeLedgerId('  Soso Home! '), 'soso-home');
+    eq('클라우드: 한글 공유 ID는 비움', CL.normalizeLedgerId('우리집'), '');
+    var d1 = CL.buildDocId('soso-home', 'my-secret-pin');
+    var d2 = CL.buildDocId('soso-home', 'my-secret-pin');
+    var d3 = CL.buildDocId('soso-home', 'other-secret');
+    ok('클라우드: 같은 비밀번호 → 같은 문서 경로', d1 === d2 && d1.indexOf('soso-home~') === 0, d1);
+    ok('클라우드: 다른 비밀번호 → 다른 문서 경로', d1 !== d3, [d1, d3]);
+    ok('클라우드: 비밀번호 원문이 경로에 남지 않음', d1.indexOf('my-secret-pin') < 0, d1);
+    eq('클라우드: 비밀번호 없으면 공유 ID 그대로', CL.buildDocId('soso-home', ''), 'soso-home');
+
+    var v1 = CL.validateConnection({ config: p1.config, ledgerId: 'soso-home', pin: 'short' });
+    ok('클라우드: 짧은 비밀번호는 거부', !v1.ok && v1.errors[0].code === 'pin_short', v1);
+    var v2 = CL.validateConnection({ config: p1.config, ledgerId: 'soso-home', pin: 'long-enough-pin' });
+    ok('클라우드: 연결 점검 통과', v2.ok && v2.docId === CL.buildDocId('soso-home', 'long-enough-pin'), v2);
+    var v3 = CL.validateConnection({ config: {}, ledgerId: 'ab', pin: '' });
+    ok('클라우드: 설정·ID 오류를 함께 안내', !v3.ok && v3.errors.length === 2, v3);
+    ok('클라우드: 연결 점검 시 설정값 정리', v2.ok && v2.config.projectId === 'soso-home', v2.config);
+
+    var rules = CL.rulesText(v2.docId);
+    ok('클라우드: 보안 규칙에 문서 경로 포함', rules.indexOf("docId == '" + v2.docId + "'") >= 0, rules);
+    ok('클라우드: 보안 규칙은 기본 차단', rules.indexOf('allow read, write: if false;') >= 0, rules);
+    eq('클라우드: 무료 DB 안내 5단계', CL.setupSteps().length, 5);
+
+    /* ---------------------------------------------------- 클라우드: 올릴 내용·요약·판단 */
+    var st = C.normalizeState({ months: { '2026-12': { ym: '2026-12', txs: [{ date: '2026-12-01', amount: 1000, category: '식비' }] } } });
+    st.settings.geminiKey = 'AIza-secret';
+    st.settings.cloud = C.normalizeCloudSettings({ enabled: true, config: p1.config, ledgerId: 'soso-home', docId: 'soso-home', pinHash: 'x' });
+    var sani = CL.sanitizeStateForCloud(st, false);
+    ok('클라우드: 연결 정보는 클라우드에 올리지 않음', !sani.settings.cloud, sani.settings);
+    ok('클라우드: Gemini 키는 기본으로 빼고 올림', !sani.settings.geminiKey, sani.settings.geminiKey);
+    ok('클라우드: 원본 상태는 그대로', st.settings.geminiKey === 'AIza-secret' && !!st.settings.cloud, st.settings);
+    eq('클라우드: 키 포함 선택 시 함께 전송', CL.sanitizeStateForCloud(st, true).settings.geminiKey, 'AIza-secret');
+
+    var sum = CL.summarizeState(C.sampleState());
+    ok('클라우드: 요약 — 3개월·내역 있음', sum.months === 3 && sum.txs > 0 && sum.hasData, sum);
+    ok('클라우드: 빈 상태 요약', CL.summarizeState(C.normalizeState({})).hasData === false);
+
+    var emptyLocal = C.normalizeState({ months: { '2026-12': { ym: '2026-12', txs: [] } } });
+    eq('클라우드: 빈 클라우드 → 이 기기 데이터 업로드', CL.planMerge(emptyLocal, null).action, 'upload');
+    var sampleDoc = CL.makeDoc(C.sampleState(), { now: 1000, deviceId: 'B' });
+    eq('클라우드: 내용이 같으면 그대로', CL.planMerge(C.sampleState(), sampleDoc).action, 'same');
+    eq('클라우드: 건드리지 않은 예시 데이터는 클라우드 것을 받음',
+      CL.planMerge(C.sampleState(), CL.makeDoc(st, { now: 2000, deviceId: 'B' }), { sample: C.sampleState() }).action, 'download');
+    eq('클라우드: 양쪽에 기록이 있으면 사용자 선택',
+      CL.planMerge(st, sampleDoc, { sample: C.sampleState() }).action, 'choose');
+    eq('클라우드: updatedAt은 항상 더 커짐',
+      [CL.nextUpdatedAt(1000, 0), CL.nextUpdatedAt(1000, 1000), CL.nextUpdatedAt(1000, 5000)], [1000, 1001, 5001]);
+
+    var badgeLabels = ['local', 'live', 'error'].map(function (s) { return CL.statusInfo(s).label; });
+    eq('클라우드: 상태 배지 문구', badgeLabels, ['로컬만 저장', '실시간 동기화 중', '동기화 오류']);
+    eq('클라우드: 연결 중 배지 문구', CL.statusInfo('connecting').label, '연결 중…');
+    ok('클라우드: 권한 오류는 보안 규칙 안내',
+      CL.describeError({ code: 'permission-denied', message: 'Missing or insufficient permissions.' }).indexOf('보안 규칙') >= 0);
+
+    var docShape = CL.makeDoc(st, { now: 7000, deviceId: 'A', lastRemoteAt: 7000, includeKeys: false });
+    ok('클라우드: 올릴 문서 구조', docShape.schema === 1 && docShape.updatedAt === 7001 && docShape.updatedBy === 'A' &&
+      !!docShape.state && !docShape.state.settings.cloud, docShape);
+
+    var nc = C.normalizeState({ settings: { cloud: { enabled: 1, config: { apiKey: 'k', projectId: 'p' }, ledgerId: 'soso-home', docId: 'd', pinHash: 'h', includeKeys: 1 } } });
+    ok('정규화: 클라우드 설정', nc.settings.cloud.enabled === true && nc.settings.cloud.config.projectId === 'p' && nc.settings.cloud.includeKeys === true, nc.settings.cloud);
+    ok('정규화: 클라우드 설정 기본값', C.normalizeState({}).settings.cloud.enabled === false && C.normalizeState({}).settings.cloud.config === null);
+
+    return summaryOf();
+  }
+
+  function summaryOf() {
     var passed = results.filter(function (r) { return r.ok; }).length;
     return {
       total: results.length,
@@ -302,11 +396,217 @@
     };
   }
 
-  var summary = run();
+  /* ================================================================ 동기화 엔진 테스트
+     실제 Firestore 대신 메모리 클라우드를 쓰는 가짜 transport로 두 기기를 흉내 냅니다.
+     핵심은 “받은 것을 적용할 때 다시 올리지 않는가”(왕복 무한 루프 없음)입니다. */
+
+  function fakeCloud() { return { doc: null, writes: 0, reads: 0, watchers: [] }; }
+
+  function fakeTransport(cloud) {
+    return {
+      read: function () {
+        cloud.reads++;
+        return Promise.resolve(cloud.doc ? JSON.parse(JSON.stringify(cloud.doc)) : null);
+      },
+      write: function (doc) {
+        var copy = JSON.parse(JSON.stringify(doc));
+        cloud.doc = copy;
+        cloud.writes++;
+        Promise.resolve().then(function () {
+          cloud.watchers.slice().forEach(function (w) { w(JSON.parse(JSON.stringify(copy))); });
+        });
+        return Promise.resolve();
+      },
+      watch: function (cb) {
+        cloud.watchers.push(cb);
+        return function () { var i = cloud.watchers.indexOf(cb); if (i >= 0) cloud.watchers.splice(i, 1); };
+      }
+    };
+  }
+
+  function fakeTimers() {
+    var q = [];
+    return {
+      set: function (fn) { q.push(fn); return q.length; },
+      clear: function () { /* token 으로 무효화됩니다 */ },
+      flush: function () {
+        var list = q.slice();
+        q.length = 0;
+        list.forEach(function (fn) { try { fn(); } catch (e) { /* noop */ } });
+      }
+    };
+  }
+
+  function flushAsync() {
+    var p = Promise.resolve();
+    for (var i = 0; i < 15; i++) p = p.then(function () { });
+    return p;
+  }
+
+  function runEngineTests() {
+    var C = root.SosoCore, CL = root.SosoCloud;
+    function month(ym, txs) { return { ym: ym, salary: 0, txs: txs || [], fixedGroups: [] }; }
+    function tx(day, amount, memo) {
+      return {
+        id: 'tx-' + day + '-' + amount, date: '2026-12-' + day, type: 'expense',
+        category: '식비', memo: memo || '', amount: amount, method: '', source: 'manual'
+      };
+    }
+
+    /* 1) 빈 클라우드 → 이 기기 데이터 업로드 */
+    var cloud1 = fakeCloud();
+    var s1 = C.normalizeState({ months: { '2026-12': month('2026-12', [tx('02', 5000)]) } });
+    var applied1 = 0;
+    var e1 = CL.createSyncEngine({
+      transport: fakeTransport(cloud1), timers: fakeTimers(), deviceId: 'A',
+      getState: function () { return s1; },
+      setState: function (next) { s1 = C.normalizeState(next); applied1++; },
+      now: function () { return 1000; }
+    });
+
+    return e1.connect({}).then(function (res) {
+      ok('엔진: 빈 클라우드면 이 기기 데이터를 올림', res.ok && res.plan.action === 'upload' && cloud1.writes === 1, { res: res, writes: cloud1.writes });
+      ok('엔진: 올린 문서 구조·기기 표시', cloud1.doc.schema === 1 && cloud1.doc.updatedBy === 'A' && cloud1.doc.state.months['2026-12'].txs.length === 1, cloud1.doc);
+      eq('엔진: 연결 후 실시간 동기화 상태', e1.getStatus().status, 'live');
+      ok('엔진: 업로드할 때 내 상태를 되쓰지 않음', applied1 === 0, applied1);
+      e1.stop();
+
+      /* 2) 두 기기 실시간 반영 + 무한 루프 없음 */
+      var cloud2 = fakeCloud();
+      var sA = C.normalizeState({ months: { '2026-12': month('2026-12', [tx('01', 1000)]) } });
+      var sB = C.normalizeState({});
+      var tA = fakeTimers(), tB = fakeTimers();
+      var eB;
+      var eA = CL.createSyncEngine({
+        transport: fakeTransport(cloud2), timers: tA, deviceId: 'A',
+        getState: function () { return sA; },
+        setState: function (next) { sA = C.normalizeState(next); },
+        now: function () { return 1000; }
+      });
+      eB = CL.createSyncEngine({
+        transport: fakeTransport(cloud2), timers: tB, deviceId: 'B',
+        getState: function () { return sB; },
+        /* 앱의 persist()와 같은 위치: 상태를 받은 뒤 저장(=schedule)을 부릅니다 */
+        setState: function (next) { sB = C.normalizeState(next); eB.schedule(0); },
+        sample: function () { return C.sampleState(); },
+        now: function () { return 2000; }
+      });
+
+      return eA.connect({}).then(function () {
+        return eB.connect({ choice: 'cloud' }).then(function () {
+          var afterInit = cloud2.writes;
+          eq('엔진: 다른 기기 기록이 B로 내려옴', sB.months['2026-12'].txs.length, 1);
+          eq('엔진: B는 받기만 하고 쓰지 않음', cloud2.writes, afterInit);
+
+          sA.months['2026-12'].txs.push(tx('03', 2500, '카페'));
+          eA.schedule(0);
+          tA.flush();
+          return flushAsync().then(function () {
+            eq('엔진: A 변경이 B에 새로고침 없이 반영', sB.months['2026-12'].txs.length, 2);
+            eq('엔진: 쓰기는 A의 초기+변경 두 번만', cloud2.writes, 2);
+            tB.flush();
+            return flushAsync().then(function () {
+              eq('엔진: B가 받은 뒤 다시 올리지 않음(루프 없음)', cloud2.writes, 2);
+              eq('엔진: A 상태는 그대로', sA.months['2026-12'].txs.length, 2);
+
+              sB.months['2026-12'].txs.push(tx('04', 700, '버스'));
+              eB.schedule(0);
+              tB.flush();
+              return flushAsync().then(function () {
+                eq('엔진: B 변경이 A에 반영', sA.months['2026-12'].txs.length, 3);
+                eq('엔진: 왕복해도 쓰기 3회', cloud2.writes, 3);
+                tA.flush();
+                return flushAsync().then(function () {
+                  eq('엔진: 왕복 수신 후에도 쓰기 그대로', cloud2.writes, 3);
+                  eq('엔진: 두 기기 내용이 같아짐', CL.comparable(sA), CL.comparable(sB));
+                  eA.stop(); eB.stop();
+
+                  /* 3) 양쪽에 기록 → 사용자 선택 */
+                  var cloud4 = fakeCloud();
+                  var remoteState = C.normalizeState({ months: { '2026-12': month('2026-12', [tx('01', 9000), tx('02', 3000)]) } });
+                  cloud4.doc = CL.makeDoc(remoteState, { now: 5000, deviceId: 'PC' });
+                  var sLocal = C.normalizeState({ months: { '2026-12': month('2026-12', [tx('05', 1200)]) } });
+                  var e4 = CL.createSyncEngine({
+                    transport: fakeTransport(cloud4), timers: fakeTimers(), deviceId: 'PHONE',
+                    getState: function () { return sLocal; },
+                    setState: function (next) { sLocal = C.normalizeState(next); },
+                    sample: function () { return C.sampleState(); },
+                    now: function () { return 1000; }
+                  });
+                  return e4.connect({}).then(function (res4) {
+                    ok('엔진: 양쪽에 기록이 있으면 선택을 물음', res4.needsChoice === true && res4.plan.action === 'choose', res4);
+                    eq('엔진: 선택 전에는 쓰지 않음', cloud4.writes, 0);
+                    var before4 = cloud4.doc.updatedAt;
+                    return e4.resolveChoice('local').then(function (r4) {
+                      ok('엔진: 이 기기로 덮어쓰기', r4.ok && cloud4.writes === 1 && cloud4.doc.state.months['2026-12'].txs.length === 1, { r: r4, writes: cloud4.writes });
+                      ok('엔진: 덮어쓴 문서가 더 최신', cloud4.doc.updatedAt > before4, [before4, cloud4.doc.updatedAt]);
+                      e4.stop();
+
+                      var cloud5 = fakeCloud();
+                      cloud5.doc = CL.makeDoc(remoteState, { now: 5000, deviceId: 'PC' });
+                      var s5 = C.normalizeState({ months: { '2026-12': month('2026-12', [tx('05', 1200)]) } });
+                      var e5 = CL.createSyncEngine({
+                        transport: fakeTransport(cloud5), timers: fakeTimers(), deviceId: 'PHONE',
+                        getState: function () { return s5; },
+                        setState: function (next) { s5 = C.normalizeState(next); },
+                        sample: function () { return C.sampleState(); },
+                        now: function () { return 1000; }
+                      });
+                      return e5.connect({}).then(function (r5a) {
+                        ok('엔진: 클라우드 선택 전에도 선택 요청', r5a.needsChoice === true, r5a);
+                        return e5.resolveChoice('cloud').then(function (r5b) {
+                          ok('엔진: 클라우드 데이터 불러오기', r5b.ok && s5.months['2026-12'].txs.length === 2, { r: r5b, n: s5.months['2026-12'].txs.length });
+                          eq('엔진: 불러온 뒤에는 올리지 않음', cloud5.writes, 0);
+                          e5.stop();
+
+                          /* 4) 수동으로 클라우드에서 가져오기 */
+                          var cloud6 = fakeCloud();
+                          var s6 = C.normalizeState({ months: { '2026-12': month('2026-12', [tx('01', 100)]) } });
+                          var e6 = CL.createSyncEngine({
+                            transport: fakeTransport(cloud6), timers: fakeTimers(), deviceId: 'D',
+                            getState: function () { return s6; },
+                            setState: function (next) { s6 = C.normalizeState(next); },
+                            now: function () { return 100; }
+                          });
+                          return e6.connect({}).then(function () {
+                            cloud6.doc = CL.makeDoc(C.normalizeState({ months: { '2026-12': month('2026-12', [tx('07', 4000), tx('08', 6000)]) } }), { now: 9000, deviceId: 'PC' });
+                            return e6.pull().then(function (r6) {
+                              ok('엔진: 클라우드에서 가져오기', r6.ok && r6.applied && s6.months['2026-12'].txs.length === 2, { r: r6, n: s6.months['2026-12'].txs.length });
+                              eq('엔진: 가져온 뒤 상태', e6.getStatus().status, 'live');
+                              var before6 = cloud6.writes;
+                              e6.stop();
+                              e6.schedule(0);
+                              return flushAsync().then(function () {
+                                eq('엔진: 연결을 끊으면 올리지 않음', cloud6.writes, before6);
+                              });
+                            });
+                          });
+                        });
+                      });
+                    });
+                  });
+                });
+              });
+            });
+          });
+        });
+      });
+    });
+  }
+
+  function runAll() {
+    try { run(); }
+    catch (e) { results.push({ name: '계산 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) }); }
+    return runEngineTests()
+      .catch(function (e) {
+        results.push({ name: '동기화 엔진 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) });
+      })
+      .then(function () { return summaryOf(); });
+  }
 
   if (typeof module === 'object' && module.exports) {
-    module.exports = { run: run, summary: summary };
+    module.exports = { run: run, runAll: runAll };
   } else {
-    root.__TEST_SUMMARY__ = summary;
+    root.__runTests__ = runAll;
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this);

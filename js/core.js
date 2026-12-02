@@ -97,6 +97,42 @@
   }
 
   /* ---------------------------------------------------------------- 정규화 */
+  /* 클라우드 동기화 연결 정보 — 데이터가 아니라 '이 기기의 연결 설정'입니다.
+     동기화 문서에는 실려 나가지 않고(Firestore에 저장 안 됨), 기기마다 따로 가집니다. */
+  function defaultCloud() {
+    return {
+      enabled: false,
+      config: null,
+      ledgerId: '',
+      docId: '',
+      pinHash: '',
+      includeKeys: false
+    };
+  }
+
+  var CLOUD_CONFIG_KEYS = ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId', 'measurementId', 'databaseURL'];
+
+  function normalizeCloudSettings(c) {
+    var o = (c && typeof c === 'object') ? c : {};
+    var cfg = (o.config && typeof o.config === 'object') ? o.config : null;
+    var clean = null;
+    if (cfg) {
+      clean = {};
+      CLOUD_CONFIG_KEYS.forEach(function (k) {
+        if (cfg[k] != null && String(cfg[k]).trim()) clean[k] = String(cfg[k]).trim();
+      });
+      if (!clean.apiKey && !clean.projectId && !clean.appId) clean = null;
+    }
+    return {
+      enabled: !!o.enabled,
+      config: clean,
+      ledgerId: String(o.ledgerId || ''),
+      docId: String(o.docId || ''),
+      pinHash: String(o.pinHash || ''),
+      includeKeys: !!o.includeKeys
+    };
+  }
+
   function defaultSettings() {
     return {
       geminiKey: '',
@@ -105,7 +141,8 @@
       ollamaUrl: 'http://localhost:11434',
       ollamaModel: 'qwen2.5vl:7b',
       defaultMethod: '국민카드',
-      defaultSalary: 0
+      defaultSalary: 0,
+      cloud: defaultCloud()
     };
   }
 
@@ -184,6 +221,7 @@
       months: {},
       accounts: []
     };
+    out.settings.cloud = normalizeCloudSettings(s.settings && s.settings.cloud);
     var months = s.months || {};
     Object.keys(months).forEach(function (k) {
       out.months[k] = normalizeMonth(k, months[k]);
@@ -815,6 +853,8 @@
     addMonths: addMonths, dateStr: dateStr, weekdayOf: weekdayOf, todayStr: todayStr,
     uid: uid,
     defaultSettings: defaultSettings,
+    defaultCloud: defaultCloud, normalizeCloudSettings: normalizeCloudSettings,
+    CLOUD_CONFIG_KEYS: CLOUD_CONFIG_KEYS,
     normalizeState: normalizeState, normalizeMonth: normalizeMonth,
     emptyMonth: emptyMonth,
     fixedTotals: fixedTotals, savingTotal: savingTotal,

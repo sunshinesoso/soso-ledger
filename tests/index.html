@@ -38,20 +38,29 @@
   <ul id="list"></ul>
 </div>
 <script src="../js/core.js"></script>
+<script src="../js/cloud.js"></script>
 <script src="tests.js"></script>
 <script>
   (function () {
-    var s = window.__TEST_SUMMARY__;
-    document.getElementById('summary').innerHTML =
-      '<span class="pill ' + (s.failed ? 'fail' : 'pass') + '">' + (s.failed ? '실패 ' + s.failed + '건' : '전체 통과') + '</span>' +
-      '<span class="pill">' + s.passed + ' / ' + s.total + ' 통과</span>';
-    document.getElementById('list').innerHTML = s.results.map(function (r) {
-      return '<li class="' + (r.ok ? 'ok' : 'bad') + '"><span class="mark">' + (r.ok ? '✓' : '✕') + '</span>' +
-        '<span>' + r.name +
-        (r.ok ? '' : '<span class="detail">actual: ' + JSON.stringify(r.actual) + ' / expected: ' + JSON.stringify(r.expected) + '</span>') +
-        '</span></li>';
-    }).join('');
-    window.__TEST_DONE__ = s.failed === 0;
+    var summaryEl = document.getElementById('summary');
+    var listEl = document.getElementById('list');
+    summaryEl.innerHTML = '<span class="pill">테스트 실행 중…</span>';
+    window.__runTests__().then(function (s) {
+      window.__TEST_SUMMARY__ = s;
+      summaryEl.innerHTML =
+        '<span class="pill ' + (s.failed ? 'fail' : 'pass') + '">' + (s.failed ? '실패 ' + s.failed + '건' : '전체 통과') + '</span>' +
+        '<span class="pill">' + s.passed + ' / ' + s.total + ' 통과</span>';
+      listEl.innerHTML = s.results.map(function (r) {
+        return '<li class="' + (r.ok ? 'ok' : 'bad') + '"><span class="mark">' + (r.ok ? '✓' : '✕') + '</span>' +
+          '<span>' + r.name +
+          (r.ok ? '' : '<span class="detail">actual: ' + JSON.stringify(r.actual) + ' / expected: ' + JSON.stringify(r.expected) + '</span>') +
+          '</span></li>';
+      }).join('');
+      window.__TEST_DONE__ = s.failed === 0;
+    }, function (e) {
+      summaryEl.innerHTML = '<span class="pill fail">테스트 실행 오류</span>';
+      listEl.innerHTML = '<li class="bad"><span class="mark">✕</span><span>' + String(e) + '</span></li>';
+    });
   })();
 </script>
 </body>

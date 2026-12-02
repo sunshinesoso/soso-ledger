@@ -6,8 +6,11 @@
   'use strict';
 
   var C = window.SosoCore;
+  var CL = window.SosoCloud || null;
   var STORE_KEY = 'soso-ledger:data:v1';
   var UI_KEY = 'soso-ledger:ui:v1';
+  /* 동기화 기기 ID·마지막 동기화 시각은 '데이터'가 아니라 기기 정보라 따로 둡니다(클라우드로 나가지 않음) */
+  var SYNC_KEY = 'soso-ledger:sync:v1';
 
   var TABS = [
     { id: 'monthly', label: '월별 가계부' },
@@ -26,6 +29,12 @@
   };
 
   var state, ui, deferredPrompt = null;
+
+  /* 클라우드 동기화 상태: local(로컬만) / connecting(연결 중) / live(실시간) / error(오류) */
+  var syncEngine = null, syncStatus = 'local', syncDetail = '';
+  var syncMetaCache = null, remoteToastAt = 0, renderSyncPending = false, syncRetryAt = 0;
+  var syncGen = 0;   /* 연결 시도 세대 — 늦게 끝난 이전 시도의 상태 변경을 걸러 냅니다 */
+  var CONNECT_TIMEOUT_MS = 15000;
 
   /* ================================================================ 유틸 */
   function esc(s) {
@@ -91,6 +100,9 @@
     if (next) state = next;
     try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
     catch (e) { toast('저장 공간이 부족합니다. 백업 후 정리해 주세요'); }
+    /* 저장은 항상 이 기기에 먼저. 연결돼 있으면 Firestore에도 이어서 씁니다.
+       원격 스냅샷을 적용하는 중에는 엔진이 스스로 걸러 냅니다(무한 루프 방지). */
+    if (syncEngine) syncEngine.schedule();
   }
 
   function saveUI() {
@@ -171,6 +183,7 @@
     render();
     registerSW();
     setupInstall();
+    initCloud();
     if (ui.mode === 'quick') {
       var qa = document.getElementById('quickAmount');
       if (qa) setTimeout(function () { qa.focus({ preventScroll: true }); }, 120);
@@ -195,6 +208,7 @@
     if (quick) {
       document.getElementById('view').innerHTML = quickHTML();
       saveUI();
+      updateSyncBadge();
       return;
     }
     Array.prototype.forEach.call(document.querySelectorAll('[data-action="theme"]'), function (b) {
@@ -211,6 +225,7 @@
     var view = document.getElementById('view');
     view.innerHTML = VIEWS[ui.tab] ? VIEWS[ui.tab]() : '';
     saveUI();
+    updateSyncBadge();
   }
 
   function go(tab) {
@@ -872,6 +887,7 @@
     document.getElementById('modalRoot').innerHTML = '';
     document.body.style.overflow = '';
     ui.receipt = null;
+    if (renderSyncPending) { renderSyncPending = false; render(); }
   }
   function modalShell(title, body, footer, cls) {
     return '<div class="modal ' + (cls || '') + '" role="dialog" aria-modal="true" aria-label="' + esc(title) + '">' +
@@ -1198,20 +1214,21 @@
       '</div>' +
       '<p>새 달을 열면 이전 달 월급을 그대로 가져옵니다.</p></div>' +
 
+      cloudSectionHTML() +
       '<div class="settings-section"><h3>영수증 AI</h3>' +
       '<div class="field"><label>제공자</label><div class="seg">' +
       '<button type="button" data-action="set-provider" data-value="gemini" aria-pressed="' + (s.aiProvider !== 'ollama') + '">Gemini (클라우드)</button>' +
       '<button type="button" data-action="set-provider" data-value="ollama" aria-pressed="' + (s.aiProvider === 'ollama') + '">Ollama (집 PC)</button>' +
       '</div></div>' +
       '<div class="form-grid">' +
-      '<div class="field full"><label for="setGeminiKey">Gemini API 키</label><input id="setGeminiKey" type="password" data-action="set-gemini-key" value="' + esc(s.geminiKey) + '" placeholder="AIza… (브라우저에만 저장)" autocomplete="off"></div>' +
+      '<div class="field full"><label for="setGeminiKey">Gemini API 키</label><input id="setGeminiKey" type="password" data-action="set-gemini-key" value="' + esc(s.geminiKey) + '" placeholder="AIza… (기본은 이 브라우저에만 저장)" autocomplete="off"></div>' +
       '<div class="field"><label for="setGeminiModel">Gemini 모델</label><input id="setGeminiModel" type="text" data-action="set-gemini-model" value="' + esc(s.geminiModel) + '" placeholder="gemini-2.5-flash"></div>' +
       '<div class="field"><label for="setOllamaUrl">Ollama 주소</label><input id="setOllamaUrl" type="text" data-action="set-ollama-url" value="' + esc(s.ollamaUrl) + '" placeholder="http://localhost:11434"></div>' +
       '<div class="field full"><label for="setOllamaModel">Ollama 비전 모델</label><input id="setOllamaModel" type="text" data-action="set-ollama-model" value="' + esc(s.ollamaModel) + '" placeholder="qwen2.5vl:7b"></div>' +
       '</div>' +
       '<p>키는 이 브라우저에만 저장되고 서버로 보내지 않습니다. 집 PC의 Ollama는 <span class="kbd">OLLAMA_ORIGINS</span> 설정이 필요할 수 있어요. 폰에서 쓰려면 같은 와이파이의 PC 주소(예: http://192.168.0.10:11434)를 넣으세요.</p></div>' +
 
-      '<div class="settings-section"><h3>데이터 백업</h3><p>PC와 폰 사이는 JSON 파일로 옮깁니다. 모든 기록은 이 기기 브라우저에만 있습니다.</p>' +
+      '<div class="settings-section"><h3>데이터 백업</h3><p>JSON 파일은 만일을 대비한 사본입니다. 클라우드 동기화를 켜면 PC·폰이 자동으로 맞춰지고, 끄면 이 기기 브라우저에만 저장됩니다.</p>' +
       '<div class="inline-actions">' +
       '<button type="button" class="btn" data-action="export-json">⬇ JSON 내보내기</button>' +
       '<button type="button" class="btn" data-action="import-json">⬆ 불러오기</button>' +
@@ -1221,9 +1238,517 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.1 · 저장 위치: 이 브라우저 localStorage (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.2 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
+  }
+
+  /* ================================================================ 클라우드 동기화 (Firestore)
+     저장은 언제나 이 기기(localStorage)에 먼저 하고, 연결돼 있으면 Firestore에도 이어서 씁니다.
+     상대 기기에서 온 스냅샷을 적용하는 동안에는 엔진이 push를 막아 무한 루프가 생기지 않습니다. */
+
+  function loadSyncMeta() {
+    try { return JSON.parse(localStorage.getItem(SYNC_KEY) || '{}') || {}; } catch (e) { return {}; }
+  }
+  function syncMeta() { if (!syncMetaCache) syncMetaCache = loadSyncMeta(); return syncMetaCache; }
+  function saveSyncMeta(patch) {
+    var meta = syncMeta();
+    Object.keys(patch || {}).forEach(function (k) { meta[k] = patch[k]; });
+    try { localStorage.setItem(SYNC_KEY, JSON.stringify(meta)); } catch (e) { /* noop */ }
+  }
+  function getDeviceId() {
+    var meta = syncMeta();
+    if (!meta.deviceId) {
+      meta.deviceId = 'dev-' + Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
+      saveSyncMeta({ deviceId: meta.deviceId });
+    }
+    return meta.deviceId;
+  }
+
+  function fmtDateTime(ms) {
+    var n = Number(ms);
+    if (!n) return '';
+    var d = new Date(n);
+    if (isNaN(d.getTime())) return '';
+    return (d.getMonth() + 1) + '.' + C.pad2(d.getDate()) + ' ' + C.pad2(d.getHours()) + ':' + C.pad2(d.getMinutes());
+  }
+
+  function summaryLine(sum) {
+    if (!sum || !sum.hasData) return '기록 없음';
+    var parts = [];
+    if (sum.months) parts.push(sum.months + '개월');
+    if (sum.txs) parts.push('내역 ' + sum.txs + '건');
+    if (sum.fixedActual) parts.push('고정지출 ' + sum.fixedActual + '건');
+    if (sum.entries) parts.push('입출금 ' + sum.entries + '건');
+    return parts.join(' · ') || '기록 있음';
+  }
+
+  /* 지금 화면(입력 중인 값) 기준 공유 문서 ID — 규칙 미리보기용 */
+  function currentDocId() {
+    var cs = state.settings.cloud;
+    var ledgerEl = document.getElementById('cloudLedger');
+    var pinEl = document.getElementById('cloudPin');
+    var ledger = ledgerEl && ledgerEl.value.trim() ? ledgerEl.value : (cs.ledgerId || 'soso-home');
+    var pin = pinEl && pinEl.value ? pinEl.value : '';
+    if (pin && pin.length >= CL.PIN_MIN) return CL.buildDocId(ledger, pin);
+    if (cs.docId) return cs.docId;
+    return CL.buildDocId(ledger, '');
+  }
+  function docPathLabel() { return 'ledgers/' + (currentDocId() || 'soso-home'); }
+  function rulesPreview() { return CL.rulesText(currentDocId() || 'soso-home'); }
+
+  /* 공유 ID·비밀번호를 고치면 규칙 미리보기와 문서 경로를 바로 따라 바꿉니다 */
+  function refreshRulesPreview() {
+    var pre = document.getElementById('cloudRules');
+    var pathEl = document.getElementById('cloudDocPath');
+    if (pathEl) pathEl.textContent = docPathLabel();
+    if (pre) pre.textContent = rulesPreview();
+  }
+
+  function configMetaText() {
+    var cfg = state.settings.cloud.config;
+    if (!cfg) return '아직 firebaseConfig를 넣지 않았어요';
+    var key = cfg.apiKey ? ' · apiKey …' + String(cfg.apiKey).slice(-4) : '';
+    return '저장됨 · ' + (cfg.projectId || 'projectId 없음') + key;
+  }
+
+  function cloudStatusRowHTML() {
+    var info = CL ? CL.statusInfo(syncStatus) : { label: '로컬만 저장', tone: 'local', hint: '' };
+    var cs = state.settings.cloud;
+    var line;
+    if (syncStatus === 'live') {
+      var meta = syncMeta();
+      line = '공유 ID ' + (cs.ledgerId || '') + (meta.lastSyncAt ? ' · 마지막 ' + fmtDateTime(meta.lastSyncAt) : '');
+    } else if (syncStatus === 'connecting') {
+      line = 'Firebase에 연결하는 중…';
+    } else if (syncStatus === 'error') {
+      line = syncDetail || info.hint;
+    } else {
+      line = info.hint;
+    }
+    return '<div class="sync-row">' +
+      '<span class="sync-badge" id="cloudBadge" data-state="' + info.tone + '">' +
+      '<span class="sb-dot" aria-hidden="true"></span><span class="sb-text">' + esc(info.label) + '</span></span>' +
+      '<span class="tiny ' + (syncStatus === 'error' ? 'sync-err' : 'muted') + '" id="cloudMeta">' + esc(line) + '</span>' +
+      '</div>';
+  }
+
+  function cloudSectionHTML() {
+    if (!CL) {
+      return '<div class="settings-section" id="cloudSection"><h3>☁️ 클라우드 동기화</h3>' +
+        '<p>동기화 모듈을 불러오지 못했어요. 페이지를 새로고침해 주세요.</p></div>';
+    }
+    var cs = state.settings.cloud;
+    var connected = !!(cs.docId && cs.enabled);
+    var steps = CL.setupSteps().map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('');
+    var form =
+      '<details class="cloud-form"' + (connected ? '' : ' open') + '>' +
+      '<summary>연결 설정' + (connected ? ' (공유 ID ' + esc(cs.ledgerId || '') + ')' : '') + '</summary>' +
+      '<div class="form-grid">' +
+      '<div class="field full"><label for="cloudConfig">firebaseConfig 붙여넣기</label>' +
+      '<textarea id="cloudConfig" class="code" rows="4" spellcheck="false" autocapitalize="off" placeholder="const firebaseConfig = { apiKey: &quot;AIza…&quot;, projectId: &quot;soso-home&quot;, appId: &quot;1:…&quot; };  ← 이 블록을 통째로 붙여넣으세요"></textarea>' +
+      '<div class="tiny muted" id="cloudConfigMeta">' + esc(configMetaText()) + '</div>' +
+      '<div class="inline-actions"><button type="button" class="btn sm" data-action="cloud-parse">설정 읽기</button>' +
+      '<button type="button" class="btn sm ghost" data-action="cloud-clear-config">지우기</button></div></div>' +
+      '<div class="field"><label for="cloudLedger">가계부 공유 ID</label>' +
+      '<input id="cloudLedger" type="text" value="' + esc(cs.ledgerId || 'soso-home') + '" placeholder="soso-home" autocapitalize="off" spellcheck="false"></div>' +
+      '<div class="field"><label for="cloudPin">연결 비밀번호 (8자 이상)</label>' +
+      '<input id="cloudPin" type="password" value="" placeholder="PC·폰에 같은 값" autocomplete="new-password"></div>' +
+      '<div class="full inline-actions"><button type="button" class="btn sm ghost" data-action="cloud-gen-pin">비밀번호 자동 만들기</button>' +
+      '<label class="check"><input type="checkbox" data-action="cloud-include-keys"' + (cs.includeKeys ? ' checked' : '') + '> Gemini API 키도 함께 동기화</label></div>' +
+      '</div></details>';
+    var actions = '<div class="inline-actions">' +
+      '<button type="button" class="btn primary" data-action="cloud-connect">' + (connected ? '다시 연결' : '☁️ 클라우드에 연결') + '</button>' +
+      (connected
+        ? '<button type="button" class="btn sm" data-action="cloud-sync-now">⬆ 지금 올리기</button>' +
+          '<button type="button" class="btn sm" data-action="cloud-pull">⬇ 클라우드에서 가져오기</button>' +
+          '<button type="button" class="btn sm ghost" data-action="cloud-disconnect">연결 끊기</button>'
+        : '') +
+      '</div>';
+    return '<div class="settings-section" id="cloudSection">' +
+      '<h3>☁️ 클라우드 동기화 <span class="tiny muted">· PC·폰 공유</span></h3>' +
+      '<div id="cloudStatusRow">' + cloudStatusRowHTML() + '</div>' +
+      '<p>같은 공유 ID·비밀번호를 넣은 기기끼리 기록이 새로고침 없이 맞춰집니다. 연결하지 않아도 이 기기 저장은 그대로 동작해요.</p>' +
+      form + actions +
+      '<details class="guide"><summary>Firebase 무료 DB 만드는 방법 (요약)</summary><ol>' + steps + '</ol>' +
+      '<p class="tiny muted">무료(Spark) 요금제로 충분해요 — 하루 읽기 5만 회·쓰기 2만 회까지 무료이고, 가계부는 하루 수십 번만 씁니다.</p></details>' +
+      '<details class="guide"><summary>Firestore 보안 규칙 (복사 → 콘솔 “규칙”에 붙여넣기)</summary>' +
+      '<p class="tiny muted">이 가계부 문서 <b id="cloudDocPath">' + esc(docPathLabel()) + '</b> 하나만 열고 나머지는 모두 닫는 규칙이에요. 연결 전이라면 지금 입력한 공유 ID·비밀번호 기준으로 만들어집니다.</p>' +
+      '<pre id="cloudRules">' + esc(rulesPreview()) + '</pre>' +
+      '<div class="inline-actions"><button type="button" class="btn sm" data-action="cloud-copy-rules">📋 규칙 복사</button></div>' +
+      '</details>' +
+      '</div>';
+  }
+
+  function updateSyncBadge() {
+    if (!CL) return;
+    var info = CL.statusInfo(syncStatus);
+    ['syncBadge', 'cloudBadge'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      el.setAttribute('data-state', info.tone);
+      el.setAttribute('aria-label', '동기화 상태: ' + info.label);
+      el.setAttribute('title', '동기화 상태: ' + info.label + (syncStatus === 'error' && syncDetail ? ' — ' + syncDetail : ''));
+      var t = el.querySelector('.sb-text');
+      if (t) t.textContent = info.label;
+    });
+    var foot = document.getElementById('footStore');
+    if (foot) {
+      foot.textContent = syncStatus === 'live'
+        ? '소소 가계부 · 클라우드와 실시간 동기화 중'
+        : '소소 가계부 · 데이터는 이 기기 브라우저에만 저장됩니다';
+    }
+  }
+
+  function refreshSyncUI() {
+    updateSyncBadge();
+    var row = document.getElementById('cloudStatusRow');
+    if (row) row.innerHTML = cloudStatusRowHTML();
+    var metaEl = document.getElementById('cloudConfigMeta');
+    if (metaEl) metaEl.textContent = configMetaText();
+  }
+
+  /* 설정 모달을 다시 그립니다(버튼을 누른 뒤라 입력 중인 값이 없을 때만 호출) */
+  function rerenderSettings() {
+    if (!document.getElementById('modalRoot').innerHTML) return;
+    var body = document.querySelector('.modal .body');
+    var top = body ? body.scrollTop : 0;
+    openSettings();
+    setTimeout(function () {
+      var b = document.querySelector('.modal .body');
+      if (b) b.scrollTop = top;
+    }, 0);
+  }
+
+  function openSyncSection() {
+    openSettings();
+    setTimeout(function () {
+      var sec = document.getElementById('cloudSection');
+      if (!sec) return;
+      sec.scrollIntoView({ block: 'center' });
+      var cfg = document.getElementById('cloudConfig');
+      if (cfg && !state.settings.cloud.config) cfg.focus({ preventScroll: true });
+    }, 60);
+  }
+
+  function parseCloudForm(showToast) {
+    var el = document.getElementById('cloudConfig');
+    if (!el) return null;
+    var parsed = CL.parseFirebaseConfig(el.value);
+    var meta = document.getElementById('cloudConfigMeta');
+    if (!parsed.ok) {
+      if (meta) meta.textContent = parsed.error;
+      if (showToast) toast(parsed.error, 5200);
+      return null;
+    }
+    state.settings.cloud.config = parsed.config;
+    persist();
+    if (meta) meta.textContent = configMetaText();
+    el.value = '';
+    if (showToast) toast('설정을 읽었습니다 · ' + (parsed.config.projectId || 'projectId') + ' · 이제 “클라우드에 연결”을 눌러 주세요', 4200);
+    return parsed.config;
+  }
+
+  function readCloudForm() {
+    var cs = state.settings.cloud;
+    var cfgEl = document.getElementById('cloudConfig');
+    var ledgerEl = document.getElementById('cloudLedger');
+    var pinEl = document.getElementById('cloudPin');
+    var includeEl = document.querySelector('[data-action="cloud-include-keys"]');
+    var config = cs.config;
+    if (cfgEl && cfgEl.value.trim()) {
+      var parsed = CL.parseFirebaseConfig(cfgEl.value);
+      if (!parsed.ok) return { error: parsed.error };
+      config = parsed.config;
+    }
+    return {
+      config: config,
+      ledgerId: ledgerEl ? ledgerEl.value.trim() : cs.ledgerId,
+      pin: pinEl ? pinEl.value : '',
+      includeKeys: includeEl ? !!includeEl.checked : cs.includeKeys
+    };
+  }
+
+  function connectFromForm() {
+    var form = readCloudForm();
+    if (form.error) { toast(form.error, 5200); return; }
+    var cs = state.settings.cloud;
+    var v = CL.validateConnection({ config: form.config, ledgerId: form.ledgerId, pin: form.pin });
+    if (!v.ok) { toast(v.errors[0].message, 5200); return; }
+
+    var docId = v.docId;
+    if (!form.pin && cs.docId) docId = cs.docId;      /* 비밀번호를 다시 넣지 않아도 기존 연결 유지 */
+    if (!docId) { toast('공유 ID를 확인해 주세요', 4000); return; }
+    if (cs.docId && cs.docId !== docId &&
+      !window.confirm('공유 ID나 비밀번호가 바뀌면 새 공유 공간에 연결됩니다. 기존 클라우드 기록은 지워지지 않아요. 계속할까요?')) return;
+
+    state.settings.cloud = C.normalizeCloudSettings({
+      enabled: true,
+      config: v.config,
+      ledgerId: v.ledgerId || cs.ledgerId,
+      docId: docId,
+      pinHash: v.pinHash || cs.pinHash,
+      includeKeys: form.includeKeys
+    });
+    persist();
+    toast('클라우드에 연결하는 중…', 1600);
+    beginSync(state.settings.cloud).then(function (res) {
+      if (!res) return;
+      if (res.needsChoice) { showChoiceModal(res.remote, res.plan); return; }
+      if (!res.ok) { toast(res.error || '연결하지 못했어요', 5200); }
+      else toast('실시간 동기화를 시작했어요', 3200);
+      rerenderSettings();
+    });
+  }
+
+  function beginSync(cs) {
+    if (!CL) return Promise.resolve({ ok: false, error: '동기화 모듈을 불러오지 못했어요' });
+    if (!cs || !cs.config || !cs.docId) return Promise.resolve({ ok: false, error: '연결 설정이 없습니다' });
+    stopSync();
+    syncStatus = 'connecting';
+    syncDetail = '';
+    updateSyncBadge();
+    refreshSyncUI();
+
+    var transport = CL.createFirebaseTransport(cs.config, cs.docId, { onError: handleSyncError });
+    var gen = ++syncGen;
+    var connectTimer = setTimeout(function () {
+      if (gen !== syncGen || syncStatus !== 'connecting') return;
+      syncStatus = 'error';
+      syncDetail = 'Firebase에 연결하지 못했어요. firebaseConfig·Firestore 데이터베이스·보안 규칙을 확인한 뒤 “다시 연결”을 눌러 주세요. (기록은 이 기기에 계속 저장됩니다)';
+      updateSyncBadge();
+      refreshSyncUI();
+    }, CONNECT_TIMEOUT_MS);
+    syncEngine = CL.createSyncEngine({
+      deviceId: getDeviceId(),
+      transport: transport,
+      includeKeys: function () { return !!state.settings.cloud.includeKeys; },
+      getState: function () { return state; },
+      setState: applyRemoteState,
+      mergeLocal: mergeRemoteState,
+      sample: function () { return C.sampleState(); },
+      now: function () { return Date.now(); },
+      onStatus: function (s, d) {
+        syncStatus = s;
+        syncDetail = d || '';
+        updateSyncBadge();
+        refreshSyncUI();
+      },
+      onSynced: function (kind, at) {
+        saveSyncMeta({ lastSyncAt: at });
+        refreshSyncUI();
+      },
+      onRemote: function () {
+        var now = Date.now();
+        if (now - remoteToastAt > 2500) {
+          remoteToastAt = now;
+          toast('다른 기기에서 바뀐 내용을 불러왔어요');
+        }
+      },
+      onError: handleSyncError
+    });
+    return syncEngine.connect({}).then(function (res) {
+      clearTimeout(connectTimer);
+      refreshSyncUI();
+      updateSyncBadge();
+      return res;
+    }, function (err) {
+      clearTimeout(connectTimer);
+      throw err;
+    });
+  }
+
+  /* 원격 스냅샷 적용 — 엔진이 applying 플래그를 켜 둔 상태라 persist()가 push로 이어지지 않습니다 */
+  function applyRemoteState(next) {
+    state = C.normalizeState(next);
+    persist();
+    document.body.dataset.theme = state.theme;
+    renderForRemote();
+  }
+
+  /* 클라우드에서 받은 내용 + 이 기기의 연결 정보 합치기 */
+  function mergeRemoteState(incoming, current) {
+    var local = (current && current.settings) || {};
+    if (!incoming.settings) incoming.settings = {};
+    incoming.settings.cloud = local.cloud || null;                 /* 연결 정보는 기기별 */
+    if (!(local.cloud && local.cloud.includeKeys)) {
+      incoming.settings.geminiKey = local.geminiKey || '';         /* 키는 선택했을 때만 따라옴 */
+    }
+    return incoming;
+  }
+
+  /* 입력 중인 칸의 포커스를 뺏지 않도록 잠시 미룹니다 */
+  function renderForRemote() {
+    var ae = document.activeElement;
+    if (ae && ae.closest && ae.closest('#view') && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) {
+      renderSyncPending = true;
+      return;
+    }
+    render();
+  }
+
+  function showChoiceModal(remote, plan) {
+    var p = plan || {
+      local: CL.summarizeState(state),
+      remote: CL.summarizeState(remote && remote.state),
+      remoteUpdatedAt: remote && remote.updatedAt
+    };
+    var body =
+      '<p>클라우드에 이미 기록이 있어요. 어느 쪽을 이어서 쓸지 골라 주세요.</p>' +
+      '<div class="choice-grid">' +
+      '<div class="choice-box"><div class="cb-title">☁️ 클라우드</div>' +
+      '<div class="cb-sub">' + esc(summaryLine(p.remote)) + '</div>' +
+      '<div class="tiny muted" style="margin-top:4px">마지막 수정 ' + esc(fmtDateTime(p.remoteUpdatedAt) || '알 수 없음') + '</div></div>' +
+      '<div class="choice-box"><div class="cb-title">📱 이 기기</div>' +
+      '<div class="cb-sub">' + esc(summaryLine(p.local)) + '</div>' +
+      '<div class="tiny muted" style="margin-top:4px">공유 ID ' + esc(state.settings.cloud.ledgerId || '') + '</div></div>' +
+      '</div>' +
+      '<p class="tiny muted">덮어쓰면 반대쪽 기록은 사라져요. 잘 모르겠으면 “클라우드 데이터 불러오기”를 고르세요.</p>';
+    var footer =
+      '<div class="choice-actions">' +
+      '<button type="button" class="btn danger" data-action="cloud-choice-local">이 기기로 덮어쓰기</button>' +
+      '<button type="button" class="btn primary" data-action="cloud-choice-cloud">클라우드 데이터 불러오기</button>' +
+      '<button type="button" class="btn ghost wide" data-action="cloud-dismiss">나중에</button>' +
+      '</div>';
+    openModal(modalShell('클라우드에 기록이 있어요', body, footer, 'narrow'));
+  }
+
+  function chooseCloud(kind) {
+    if (!syncEngine) { closeModal(); return; }
+    closeModal();
+    syncEngine.resolveChoice(kind).then(function (r) {
+      if (!r || !r.ok) toast('연결을 마치지 못했어요', 4200);
+      else toast(kind === 'cloud' ? '클라우드 기록을 불러왔습니다' : '이 기기 기록으로 클라우드를 채웠습니다');
+      refreshSyncUI();
+    });
+  }
+
+  function dismissChoice() {
+    if (syncEngine) syncEngine.stop();
+    syncEngine = null;
+    state.settings.cloud.enabled = false;
+    persist();
+    closeModal();
+    syncStatus = 'local';
+    syncDetail = '';
+    refreshSyncUI();
+    toast('연결을 잠시 멈췄어요. 설정에서 다시 연결할 수 있습니다', 4200);
+  }
+
+  function disconnectCloud() {
+    if (!window.confirm('클라우드 연결을 끊을까요? 이 기기의 기록은 그대로 남고, 클라우드에 저장된 기록도 지워지지 않습니다.')) return;
+    stopSync();
+    state.settings.cloud.enabled = false;
+    persist();
+    refreshSyncUI();
+    rerenderSettings();
+    toast('이 기기 브라우저에만 저장합니다');
+  }
+
+  function stopSync() {
+    syncGen++;
+    if (syncEngine) { try { syncEngine.stop(); } catch (e) { /* noop */ } }
+    syncEngine = null;
+    syncStatus = 'local';
+    syncDetail = '';
+    updateSyncBadge();
+  }
+
+  function syncNow() {
+    if (!syncEngine) {
+      if (state.settings.cloud.config && state.settings.cloud.docId) beginSync(state.settings.cloud);
+      else toast('먼저 클라우드에 연결해 주세요');
+      return;
+    }
+    syncEngine.push('manual', true).then(function (r) {
+      if (r && r.ok) toast('클라우드에 올렸습니다 · ' + fmtDateTime(r.updatedAt));
+      else toast((r && r.error) || '올리지 못했어요', 4800);
+      refreshSyncUI();
+    });
+  }
+
+  function pullCloud() {
+    if (!syncEngine) { toast('먼저 클라우드에 연결해 주세요'); return; }
+    if (!window.confirm('클라우드에 저장된 최신 기록으로 이 기기를 덮어쓸까요? 이 기기의 기록은 사라집니다.')) return;
+    syncEngine.pull().then(function (r) {
+      if (r && r.ok) toast(r.applied ? '클라우드 기록을 불러왔습니다' : '이미 최신 상태예요');
+      else toast((r && r.error) || '가져오지 못했어요', 4800);
+      refreshSyncUI();
+    });
+  }
+
+  function fallbackCopy(text) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch (e) { return false; }
+  }
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(function () { return true; }, function () { return fallbackCopy(text); });
+    }
+    return Promise.resolve(fallbackCopy(text));
+  }
+
+  function copyRules() {
+    var text = rulesPreview();
+    var target = document.getElementById('cloudRules');
+    if (target) target.textContent = text;
+    copyText(text).then(function (ok) {
+      toast(ok
+        ? '보안 규칙을 복사했어요 — Firebase 콘솔의 “규칙”에 붙여넣고 게시하세요'
+        : '복사하지 못했어요. 규칙 칸을 길게 눌러 직접 복사해 주세요', 5200);
+    });
+  }
+
+  function genPin() {
+    var el = document.getElementById('cloudPin');
+    if (!el) return;
+    var chars = 'abcdefghjkmnpqrstuvwxyz23456789';
+    var s = '';
+    for (var i = 0; i < 16; i++) s += chars.charAt(Math.floor(Math.random() * chars.length));
+    el.type = 'text';
+    el.value = s;
+    copyText(s);
+    toast('비밀번호를 만들었어요(복사됨). 폰에서도 같은 값을 입력하세요', 5200);
+  }
+
+  function handleSyncError(err) {
+    if (!err) return;
+    syncStatus = 'error';
+    syncDetail = CL.describeError(err);
+    updateSyncBadge();
+    refreshSyncUI();
+  }
+
+  function initCloud() {
+    updateSyncBadge();
+    if (!CL) return;
+    var cs = state.settings.cloud;
+    if (cs.enabled && cs.config && cs.docId) {
+      beginSync(cs).then(function (res) {
+        if (res && res.needsChoice) showChoiceModal(res.remote, res.plan);
+      });
+    }
+    /* 끊겼다가 돌아오면 한 번 더 시도합니다 */
+    function retryIfNeeded() {
+      if (!state.settings.cloud.enabled || syncStatus !== 'error') return;
+      var now = Date.now();
+      if (now - syncRetryAt < 8000) return;
+      syncRetryAt = now;
+      beginSync(state.settings.cloud);
+    }
+    window.addEventListener('online', retryIfNeeded);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) retryIfNeeded();
+    });
   }
 
   /* ---------------------------------------------------------------- 고정지출 모달 */
@@ -1314,6 +1839,15 @@
     window.addEventListener('popstate', function () {
       ui.mode = quickRequested() ? 'quick' : 'normal';
       render();
+    });
+    /* 다른 기기 기록을 받은 뒤 입력 칸에서 손을 떼면 미뤄 둔 화면 갱신을 이어서 합니다 */
+    document.addEventListener('focusout', function () {
+      if (!renderSyncPending) return;
+      setTimeout(function () {
+        var ae = document.activeElement;
+        if (ae && ae.closest && ae.closest('#view')) return;
+        if (renderSyncPending) { renderSyncPending = false; render(); }
+      }, 0);
     });
     window.addEventListener('beforeinstallprompt', function (e) {
       e.preventDefault();
@@ -1622,6 +2156,28 @@
         }
         break;
       }
+
+      /* 클라우드 동기화 */
+      case 'open-sync': openSyncSection(); break;
+      case 'cloud-parse': parseCloudForm(true); break;
+      case 'cloud-clear-config': {
+        state.settings.cloud.config = null;
+        persist();
+        var cfgEl = document.getElementById('cloudConfig');
+        if (cfgEl) cfgEl.value = '';
+        refreshSyncUI();
+        toast('저장해 둔 firebaseConfig를 지웠습니다');
+        break;
+      }
+      case 'cloud-gen-pin': genPin(); break;
+      case 'cloud-connect': connectFromForm(); break;
+      case 'cloud-disconnect': disconnectCloud(); break;
+      case 'cloud-sync-now': syncNow(); break;
+      case 'cloud-pull': pullCloud(); break;
+      case 'cloud-copy-rules': copyRules(); break;
+      case 'cloud-choice-cloud': chooseCloud('cloud'); break;
+      case 'cloud-choice-local': chooseCloud('local'); break;
+      case 'cloud-dismiss': dismissChoice(); break;
       default: break;
     }
   }
@@ -1686,6 +2242,7 @@
       case 'set-gemini-model': state.settings.geminiModel = el.value.trim() || 'gemini-2.5-flash'; persist(); break;
       case 'set-ollama-url': state.settings.ollamaUrl = el.value.trim() || 'http://localhost:11434'; persist(); break;
       case 'set-ollama-model': state.settings.ollamaModel = el.value.trim() || 'qwen2.5vl:7b'; persist(); break;
+      case 'cloud-include-keys': state.settings.cloud.includeKeys = !!el.checked; persist(); break;
       default: break;
     }
   }
@@ -1707,6 +2264,10 @@
     }
     if (el.id === 'quickMemo') {
       ui.quick.memo = el.value;
+      return;
+    }
+    if (el.id === 'cloudLedger' || el.id === 'cloudPin') {
+      refreshRulesPreview();
       return;
     }
     if (action !== 'filter-q') return;
