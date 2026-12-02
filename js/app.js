@@ -2162,7 +2162,7 @@
         break;
       }
       case 'reset-keep-expected': {
-        if (!window.confirm('이번 달 기록을 지우고 고정지출은 예상 금액만 남길까요?\n(수입·지출 내역, 월급, 예비비·자산이 비워지고 지난달 이전 기록도 모두 사라집니다. Gemini 키와 클라우드 연결은 그대로 유지됩니다)')) break;
+        if (!window.confirm('이번 달 기록을 지우고 고정지출은 예상 금액만 남길까요?\n(머저 JSON 내보내기로 백업을 권장합니다. 수입·지출 내역, 월급, 예비비·자산이 비워지고 지난달 이전 기록도 모두 사라집니다. Gemini 키와 클라우드 연결은 그대로 유지됩니다)')) break;
         var newYm = C.isYM(ui.ym) ? ui.ym : C.todayStr().slice(0, 7);
         state = C.resetKeepFixedExpected(state, newYm);
         persist();
