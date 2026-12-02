@@ -328,6 +328,59 @@
     eq('비우기: ym 없으면 이번 달 하나', Object.keys(C.clearDataKeepCards(withSettings).months).length, 1);
     ok('비우기: 원본 상태는 변경 없음', withSettings.months['2026-12'].txs.length > 0 && withSettings.accounts.length === 4 && withSettings.settings.geminiKey === 'AIzaTESTKEY', [withSettings.months['2026-12'].txs.length, withSettings.accounts.length]);
 
+    /* ---------------------------------------------------- 이번 달 새로 시작(고정지출 예상만 남기기) */
+    var keepSrc = C.sampleState();
+    keepSrc.theme = 'pink';
+    keepSrc.months['2026-11'].txs = [{ id: 'old', date: '2026-11-05', type: 'expense', category: '식비', memo: '지난달', amount: 12000 }];
+    keepSrc.settings.geminiKey = 'AIzaKEEP';
+    keepSrc.settings.aiProvider = 'ollama';
+    keepSrc.settings.geminiModel = 'gemini-2.5-pro';
+    keepSrc.settings.defaultSalary = 4100000;
+    keepSrc.settings.cloud = C.normalizeCloudSettings({
+      enabled: true,
+      config: { apiKey: 'AIzaCFG', projectId: 'soso-home', appId: '1:2:web:3' },
+      ledgerId: 'soso-home', docId: 'ledger-soso-home', pinHash: 'hash123', includeKeys: false
+    });
+    var kept = C.resetKeepFixedExpected(keepSrc, '2026-12');
+    var keptMonth = kept.months['2026-12'];
+    var keptItems = [];
+    keptMonth.fixedGroups.forEach(function (g) { keptItems = keptItems.concat(g.items); });
+
+    eq('예상만 남기기: 지정한 한 달만 남음', Object.keys(kept.months), ['2026-12']);
+    eq('예상만 남기기: 그룹 이름·개수 유지', keptMonth.fixedGroups.map(function (g) { return g.name; }), cardNames);
+    eq('예상만 남기기: 항목 수 유지(38개)', keptItems.length, 38);
+    ok('예상만 남기기: 모든 실지출(actual) 0', keptItems.every(function (it) { return it.actual === 0; }), keptItems.filter(function (it) { return it.actual !== 0; }).slice(0, 3));
+    ok('예상만 남기기: 예상 금액은 그대로', keptItems.reduce(function (s, it) { return s + it.expected; }, 0) === 5086000, keptItems.reduce(function (s, it) { return s + it.expected; }, 0));
+    eq('예상만 남기기: 이름·분류·결제일·수단·id 유지',
+      [keptItems[0].name, keptItems[0].category, keptItems[0].day, keptItems[0].method, keptItems[0].id],
+      ['애플 빨간펜', '교육', 1, '국민카드', 'sample-g1-i1']);
+    ok('예상만 남기기: 저축 항목의 kind 유지', keptItems.filter(function (it) { return it.name === '저축'; })[0].kind === 'saving', keptItems.filter(function (it) { return it.name === '저축'; })[0]);
+    var keptTotals = C.fixedTotals(keptMonth);
+    ok('예상만 남기기: 합계 — 예상 5,086,000 / 실지출 0', keptTotals.expected === 5086000 && keptTotals.actual === 0, keptTotals);
+    eq('예상만 남기기: 수입·지출 내역 비움', keptMonth.txs.length, 0);
+    eq('예상만 남기기: 월급 0', keptMonth.salary, 0);
+    ok('예상만 남기기: 자산 0', keptMonth.assets.deposit === 0 && keptMonth.assets.savings === 0 && keptMonth.assets.invest === 0 && keptMonth.assets.debt === 0, keptMonth.assets);
+    eq('예상만 남기기: 예비비 통장 비움', kept.accounts, []);
+    eq('예상만 남기기: 테마 유지', kept.theme, 'pink');
+    eq('예상만 남기기: Gemini 키·모델·제공자 유지', [kept.settings.geminiKey, kept.settings.geminiModel, kept.settings.aiProvider], ['AIzaKEEP', 'gemini-2.5-pro', 'ollama']);
+    eq('예상만 남기기: 기본 월급은 0으로', kept.settings.defaultSalary, 0);
+    eq('예상만 남기기: 클라우드 연결 정보 유지',
+      [kept.settings.cloud.enabled, kept.settings.cloud.ledgerId, kept.settings.cloud.docId, kept.settings.cloud.pinHash, kept.settings.cloud.config && kept.settings.cloud.config.projectId],
+      [true, 'soso-home', 'ledger-soso-home', 'hash123', 'soso-home']);
+    ok('예상만 남기기: 원본 상태는 변경 없음', keepSrc.months['2026-11'].txs.length === 1 && keepSrc.months['2026-12'].fixedGroups[0].items[0].actual > 0, keepSrc.months['2026-12'].fixedGroups[0].items[0]);
+
+    /* 항목이 비어 있으면(데이터 비우기 후) 샘플 고정지출 예상으로 다시 채움 */
+    var blank = C.clearDataKeepCards(C.sampleState(), '2026-12');
+    var restored = C.resetKeepFixedExpected(blank, '2026-12');
+    var restoredMonth = restored.months['2026-12'];
+    var restoredItems = [];
+    restoredMonth.fixedGroups.forEach(function (g) { restoredItems = restoredItems.concat(g.items); });
+    eq('예상만 남기기: 빈 상태 → 샘플 그룹 9개 복원', restoredMonth.fixedGroups.map(function (g) { return g.name; }), cardNames);
+    eq('예상만 남기기: 빈 상태 → 샘플 항목 38개', restoredItems.length, 38);
+    ok('예상만 남기기: 복원된 항목은 모두 actual 0', restoredItems.every(function (it) { return it.actual === 0; }), restoredItems.filter(function (it) { return it.actual !== 0; }).slice(0, 3));
+    ok('예상만 남기기: 복원된 예상 합계 5,086,000', C.fixedTotals(restoredMonth).expected === 5086000, C.fixedTotals(restoredMonth).expected);
+    eq('예상만 남기기: ym 없으면 이번 달 하나', Object.keys(C.resetKeepFixedExpected(keepSrc).months).length, 1);
+
     /* ---------------------------------------------------- 영수증 AI: 모델 자동 이전·폴백 */
     eq('AI 모델: 기본값은 gemini-3.5-flash-lite', C.defaultSettings().geminiModel, 'gemini-3.5-flash-lite');
     eq('AI 모델: 기본 상수', C.DEFAULT_GEMINI_MODEL, 'gemini-3.5-flash-lite');

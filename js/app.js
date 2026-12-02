@@ -1245,13 +1245,14 @@
       '<button type="button" class="btn" data-action="export-json">⬇ JSON 내보내기</button>' +
       '<button type="button" class="btn" data-action="import-json">⬆ 불러오기</button>' +
       '<button type="button" class="btn danger" data-action="reset-sample">예시 데이터로 초기화</button>' +
+      '<button type="button" class="btn primary" data-action="reset-keep-expected">✨ 이번 달 새로 시작 (고정지출 예상만 남기기)</button>' +
       '<button type="button" class="btn danger" data-action="clear-keep-cards">🧹 데이터 비우기 (카드 분류만 남기기)</button>' +
       '</div><input id="importFile" type="file" accept="application/json,.json" hidden></div>' +
 
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.4 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.5 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }
@@ -2158,6 +2159,17 @@
         persist();
         focusOnData();
         closeModal(); render(); toast('예시 데이터로 초기화했습니다');
+        break;
+      }
+      case 'reset-keep-expected': {
+        if (!window.confirm('이번 달 기록을 지우고 고정지출은 예상 금액만 남길까요?\n(수입·지출 내역, 월급, 예비비·자산이 비워지고 지난달 이전 기록도 모두 사라집니다. Gemini 키와 클라우드 연결은 그대로 유지됩니다)')) break;
+        var newYm = C.isYM(ui.ym) ? ui.ym : C.todayStr().slice(0, 7);
+        state = C.resetKeepFixedExpected(state, newYm);
+        persist();
+        focusOnData();
+        closeModal();
+        render();
+        toast('고정지출 예상만 남기고 이전 기록을 모두 비웠습니다');
         break;
       }
       case 'clear-keep-cards': {

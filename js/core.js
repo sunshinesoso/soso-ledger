@@ -1041,6 +1041,66 @@
     });
   }
 
+  /* 이번 달만 남기고 고정지출 '예상'만 남깁니다.
+     - 이번 달에 항목이 있으면 그 구조(이름·예상·분류·결제일·수단)를 그대로 두고 실지출(actual)만 0으로
+     - 항목이 하나도 없으면 샘플 고정지출 구조의 예상 금액으로 채웁니다(actual은 0)
+     - 지난달 이전 기록, 수입·지출 내역, 월급, 예비비·자산은 모두 비우고
+       테마·설정(Gemini 키·AI 제공자·클라우드 연결 정보)은 그대로 보존합니다. */
+  function resetKeepFixedExpected(prevState, ym) {
+    var prev = (prevState && typeof prevState === 'object') ? prevState : {};
+    var targetYm = isYM(ym) ? ym : todayStr().slice(0, 7);
+    var settings = Object.assign(defaultSettings(), prev.settings || {});
+    settings.cloud = normalizeCloudSettings(prev.settings && prev.settings.cloud);
+    settings.defaultSalary = 0;
+
+    var prevMonth = prev.months && prev.months[targetYm];
+    var prevGroups = (prevMonth && Array.isArray(prevMonth.fixedGroups)) ? prevMonth.fixedGroups : [];
+    var hasItems = prevGroups.some(function (g) {
+      return g && Array.isArray(g.items) && g.items.length > 0;
+    });
+
+    function expectedOnly(groups) {
+      return groups.map(function (g, gi) {
+        var ng = normalizeGroup(g, gi);
+        return {
+          id: ng.id,
+          name: ng.name,
+          items: ng.items.map(function (it) {
+            return {
+              id: it.id,
+              name: it.name,
+              expected: it.expected,
+              actual: 0,
+              category: it.category,
+              kind: it.kind,
+              day: it.day,
+              method: it.method
+            };
+          })
+        };
+      });
+    }
+
+    var groups = hasItems ? expectedOnly(prevGroups) : expectedOnly(sampleGroups('current'));
+
+    var months = {};
+    months[targetYm] = normalizeMonth(targetYm, {
+      ym: targetYm,
+      salary: 0,
+      fixedGroups: groups,
+      txs: [],
+      assets: { deposit: 0, savings: 0, invest: 0, debt: 0 }
+    });
+
+    return normalizeState({
+      version: VERSION,
+      theme: THEMES.indexOf(prev.theme) >= 0 ? prev.theme : 'mint',
+      settings: settings,
+      months: months,
+      accounts: []
+    });
+  }
+
   /* ---------------------------------------------------------------- 내보내기 */
   var API = {
     VERSION: VERSION,
@@ -1077,6 +1137,7 @@
     copyFixedStructure: copyFixedStructure,
     emptyCardGroups: emptyCardGroups,
     clearDataKeepCards: clearDataKeepCards,
+    resetKeepFixedExpected: resetKeepFixedExpected,
     sampleState: sampleState
   };
   return API;
