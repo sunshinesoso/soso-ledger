@@ -1091,7 +1091,7 @@
     if (!r.img && !r.manual) {
       return '<div class="drop" data-action="pick-file" tabindex="0" role="button">' +
         '<span class="big">🧾</span><span class="t">영수증 사진</span>' +
-        '<span class="s">카메라로 바로 찍거나 앨범에서 고르세요</span>' +
+        '<span class="s">이 칸을 누르면 앨범이 열려요 · 카메라는 📷 버튼</span>' +
         '</div>' +
         '<div class="inline-actions receipt-pick">' +
         '<button type="button" class="btn primary" data-action="pick-camera">📷 카메라로 바로 찍기</button>' +
