@@ -803,6 +803,20 @@
       '<button type="button" class="quick-close" data-action="close-quick" aria-label="빠른 입력 닫고 전체 가계부로">✕</button>' +
       '</div></header>' +
 
+      '<div class="quick-receipt-bar">' +
+      '<span class="qrb-ico" aria-hidden="true">🧾</span>' +
+      '<div class="qrb-txt">' +
+      '<b>영수증 사진으로 자동 입력</b>' +
+      '<span>찍으면 품목까지 나눠 담아요</span>' +
+      '</div>' +
+      '<div class="qrb-btns">' +
+      '<button type="button" class="primary" data-action="pick-camera">📷 카메라</button>' +
+      '<button type="button" data-action="pick-file">🖼️ 앨범</button>' +
+      '</div>' +
+      '</div>' +
+      '<input id="quickReceiptCamera" type="file" accept="image/*" capture="environment" hidden>' +
+      '<input id="quickReceiptFile" type="file" accept="image/*" hidden>' +
+
       '<div class="quick-amount" data-filled="' + (q.amount ? '1' : '0') + '">' +
       '<input id="quickAmount" class="quick-amount-input" type="text" inputmode="numeric" enterkeyhint="done"' +
         ' autocomplete="off" autocorrect="off" spellcheck="false" placeholder="0" value="' + (q.amount ? C.won(q.amount) : '') + '" aria-label="금액">' +
@@ -1095,11 +1109,15 @@
     });
   }
 
-  function openReceiptModal() {
-    ui.receipt = {
+  function emptyReceipt() {
+    return {
       img: '', mime: '', items: [], rows: [], total: '', date: C.todayStr(),
       method: state.settings.defaultMethod || '', store: '', status: 'idle', error: '', manual: false
     };
+  }
+
+  function openReceiptModal() {
+    ui.receipt = emptyReceipt();
     renderReceiptModal();
   }
 
@@ -1279,7 +1297,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.5.2 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.5.3 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }
@@ -1932,6 +1950,15 @@
     });
   }
 
+  /* 영수증 사진 선택: 영수증 모달이 열려 있으면 모달 안의 input, 아니면 빠른 입력 화면의 input을 엽니다.
+     (두 화면이 같이 있을 수 있어 id 순서대로 먼저 있는 것을 씁니다 — 모달용이 먼저) */
+  function pickReceiptInput(target, kind) {
+    var ids = kind === 'camera' ? ['receiptCamera', 'quickReceiptCamera'] : ['receiptFile', 'quickReceiptFile'];
+    var input = null;
+    for (var i = 0; i < ids.length && !input; i++) input = document.getElementById(ids[i]);
+    if (input && target !== input) input.click();
+  }
+
   function onClick(e) {
     var el = e.target.closest('[data-action]');
     if (!el) return;
@@ -2103,16 +2130,8 @@
 
       /* 영수증 */
       case 'open-receipt': openReceiptModal(); break;
-      case 'pick-camera': {
-        var cam = document.getElementById('receiptCamera');
-        if (cam && e.target !== cam) cam.click();
-        break;
-      }
-      case 'pick-file': {
-        var input = document.getElementById('receiptFile');
-        if (input && e.target !== input) input.click();
-        break;
-      }
+      case 'pick-camera': pickReceiptInput(e.target, 'camera'); break;
+      case 'pick-file': pickReceiptInput(e.target, 'file'); break;
       case 'receipt-manual': {
         ui.receipt.manual = true;
         ui.receipt.status = 'ready';
@@ -2254,7 +2273,7 @@
     var el = e.target;
     var action = el.getAttribute('data-action');
     if (!action) {
-      if (el.id === 'receiptFile' || el.id === 'receiptCamera') { onReceiptFile(el); return; }
+      if (['receiptFile', 'receiptCamera', 'quickReceiptFile', 'quickReceiptCamera'].indexOf(el.id) >= 0) { onReceiptFile(el); return; }
       if (el.id === 'importFile') { onImportFile(el); return; }
       return;
     }
@@ -2350,6 +2369,8 @@
     if (!file) return;
     /* 안드로이드 카메라 촬영 파일은 type 이 빈 문자열로 넘어오기도 합니다. */
     if (file.type && !/^image\//.test(file.type)) { toast('이미지 파일을 선택해 주세요'); return; }
+    /* 빠른 입력 화면의 input으로 바로 고른 경우엔 아직 영수증 상태가 없습니다. */
+    if (!ui.receipt) ui.receipt = emptyReceipt();
     fileToDataURL(file).then(function (url) {
       ui.receipt.img = url;
       ui.receipt.mime = file.type || 'image/jpeg';

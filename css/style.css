@@ -1010,6 +1010,39 @@ body.quick-mode .app { max-width: 470px; padding: 12px 12px 28px; }
   color: var(--muted); font-size: 12px; display: grid; place-items: center;
 }
 
+/* 영수증 사진으로 자동 입력 바 — 헤더 바로 아래, 금액 칸 위 */
+.quick-receipt-bar {
+  display: flex; align-items: center; gap: 7px;
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 15px; padding: 7px 7px 7px 9px;
+  box-shadow: 0 4px 12px rgba(14, 94, 74, .05);
+}
+body[data-theme="gray"] .quick-receipt-bar { box-shadow: 0 4px 12px rgba(31, 39, 52, .07); }
+body[data-theme="pink"] .quick-receipt-bar { box-shadow: 0 4px 12px rgba(224, 100, 139, .08); }
+.qrb-ico {
+  width: 32px; height: 32px; flex: 0 0 32px; border-radius: 10px;
+  background: var(--primary-soft); display: grid; place-items: center; font-size: 15px;
+}
+.qrb-txt { flex: 1 1 auto; min-width: 0; }
+.qrb-txt b {
+  display: block; font-size: 11.5px; font-weight: 800; color: var(--text-strong);
+  letter-spacing: -.3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.qrb-txt span {
+  display: block; font-size: 9.5px; font-weight: 600; color: var(--muted);
+  letter-spacing: -.2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px;
+}
+.qrb-btns { display: flex; gap: 6px; flex: 0 0 auto; }
+.qrb-btns button {
+  font-family: inherit; height: 42px; border-radius: 12px; font-size: 12.5px; font-weight: 700;
+  display: inline-flex; align-items: center; gap: 3px; padding: 0 11px;
+  border: 1px solid var(--line-strong); background: var(--surface-2); color: var(--primary-ink);
+  letter-spacing: -.3px; white-space: nowrap;
+}
+.qrb-btns button.primary { background: var(--primary-soft); border-color: var(--primary-soft-2); }
+.qrb-btns button:active { transform: translateY(1px); }
+.qrb-btns button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+
 .quick-amount {
   display: flex; align-items: baseline; justify-content: flex-end; gap: 6px;
   background: var(--surface);
