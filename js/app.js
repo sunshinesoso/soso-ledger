@@ -148,6 +148,22 @@
     catch (e) { return /[?&]quick=1(&|$)/.test(location.search || ''); }
   }
 
+  /* 앱 아이콘 꾹 누르기 → ‘영수증 바로 찍기’(manifest shortcuts, ?receipt=1).
+     영수증 모달을 한 번 열고 주소에서 receipt=1 을 지워, 새로고침해도 또 열리지 않게 합니다. */
+  function receiptRequested() {
+    try { return new URLSearchParams(location.search).get('receipt') === '1'; }
+    catch (e) { return /[?&]receipt=1(&|$)/.test(location.search || ''); }
+  }
+
+  function clearReceiptUrl() {
+    try {
+      var params = new URLSearchParams(location.search);
+      params.delete('receipt');
+      var qs = params.toString();
+      history.replaceState(null, '', location.pathname + (qs ? '?' + qs : '') + location.hash);
+    } catch (e) { /* file:// 등에서는 주소만 바뀌지 않고 동작에는 지장 없음 */ }
+  }
+
   function quickDefaults(savedUI) {
     var s = savedUI || {};
     var method = C.QUICK_METHODS.indexOf(s.quickMethod) >= 0
@@ -171,7 +187,7 @@
       tab: TABS.some(function (t) { return t.id === savedUI.tab; }) ? savedUI.tab : 'monthly',
       ym: startYM,
       year: Number(savedUI.year) || Number(startYM.slice(0, 4)),
-      mode: quickRequested() ? 'quick' : 'normal',
+      mode: quickRequested() && !receiptRequested() ? 'quick' : 'normal',
       quick: quickDefaults(savedUI),
       filter: { q: '', type: 'all', cat: 'all', hideFixed: true },
       receipt: null,
@@ -184,6 +200,12 @@
     registerSW();
     setupInstall();
     initCloud();
+    /* ?receipt=1 로 들어오면 영수증 모달을 바로 열어 ‘📷 카메라로 바로 찍기’가
+       첫 화면에 보이게 합니다. (탭 없는 input 자동 클릭은 브라우저가 막을 수 있음) */
+    if (receiptRequested()) {
+      clearReceiptUrl();
+      openReceiptModal();
+    }
     if (ui.mode === 'quick') {
       var qa = document.getElementById('quickAmount');
       if (qa) setTimeout(function () { qa.focus({ preventScroll: true }); }, 120);
@@ -1257,7 +1279,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.5.1 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.5.2 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }

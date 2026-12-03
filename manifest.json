@@ -25,6 +25,19 @@
           "type": "image/png"
         }
       ]
+    },
+    {
+      "name": "영수증 바로 찍기",
+      "short_name": "영수증 찍기",
+      "description": "영수증 사진 한 장으로 식비·생필품을 나눠 자동 입력",
+      "url": "./?receipt=1",
+      "icons": [
+        {
+          "src": "icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
     }
   ],
   "icons": [
