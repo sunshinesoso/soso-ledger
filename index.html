@@ -71,6 +71,16 @@
   </footer>
 </div>
 
+<!-- 영수증 사진 선택 input은 화면을 다시 그려도 사라지지 않도록 본문 밖에 둡니다.
+     (안드로이드에서 카메라 앱을 다녀오는 사이 화면이 다시 그려지면 input이 지워져
+      찍은 사진이 앱으로 넘어오지 않던 문제) -->
+<div id="filePickRoot" aria-hidden="true">
+  <input id="receiptCamera" type="file" accept="image/*" capture="environment" hidden>
+  <input id="receiptFile" type="file" accept="image/*" hidden>
+  <input id="quickReceiptCamera" type="file" accept="image/*" capture="environment" hidden>
+  <input id="quickReceiptFile" type="file" accept="image/*" hidden>
+</div>
+
 <div id="modalRoot"></div>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 

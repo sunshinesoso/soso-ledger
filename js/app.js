@@ -11,6 +11,9 @@
   var UI_KEY = 'soso-ledger:ui:v1';
   /* 동기화 기기 ID·마지막 동기화 시각은 '데이터'가 아니라 기기 정보라 따로 둡니다(클라우드로 나가지 않음) */
   var SYNC_KEY = 'soso-ledger:sync:v1';
+  /* 영수증 사진 선택 창(카메라·앨범)을 다녀오는 동안의 상태 — 페이지가 새로 열려도 살아남도록 sessionStorage */
+  var PICK_KEY = 'soso-ledger:pick:v1';
+  var pickPending = null, pickReturnTimer = null;
 
   var TABS = [
     { id: 'monthly', label: '월별 가계부' },
@@ -174,6 +177,37 @@
     return { amount: 0, memo: '', category: cat, method: method };
   }
 
+  /* ================================================================ 사진 선택 상태
+     카메라 앱을 다녀오는 동안 안드로이드가 페이지를 새로 열면 고른 사진은 사라집니다.
+     그때도 사용자가 '빠른 입력 화면으로 되돌아간 것처럼' 보이지 않도록, 선택 중이었는지를
+     기억해 두었다가 돌아오면 영수증 모달을 다시 띄웁니다. */
+  function markPickPending(kind) {
+    pickPending = { kind: kind || 'file', at: Date.now() };
+    if (pickReturnTimer) { clearTimeout(pickReturnTimer); pickReturnTimer = null; }
+  }
+
+  function clearPickPending() {
+    pickPending = null;
+    if (pickReturnTimer) { clearTimeout(pickReturnTimer); pickReturnTimer = null; }
+    try { sessionStorage.removeItem(PICK_KEY); } catch (e) { /* noop */ }
+  }
+
+  /* 화면이 가려지는 순간(카메라 앱이 올라옴)에만 기록합니다 — 새로 열렸을 때 복구용 */
+  function rememberPickForReload() {
+    if (!pickPending) return;
+    try { sessionStorage.setItem(PICK_KEY, JSON.stringify(pickPending)); } catch (e) { /* noop */ }
+  }
+
+  function storedPick() {
+    var raw = null;
+    try { raw = sessionStorage.getItem(PICK_KEY); } catch (e) { return null; }
+    if (!raw) return null;
+    var p = null;
+    try { p = JSON.parse(raw); } catch (e) { p = null; }
+    if (!p || !p.at || Date.now() - p.at > 10 * 60 * 1000) return null;
+    return p;
+  }
+
   function boot() {
     state = loadState();
     document.body.dataset.theme = state.theme;
@@ -205,6 +239,18 @@
     if (receiptRequested()) {
       clearReceiptUrl();
       openReceiptModal();
+    }
+    /* 카메라·앨범을 다녀오는 사이 앱이 새로 열렸다면(안드로이드) 고른 사진은 사라집니다.
+       아무 일도 없던 것처럼 빠른 입력 화면으로 돌아가지 않고, 영수증 모달을 다시 띄웁니다. */
+    if (storedPick()) {
+      clearPickPending();
+      setTimeout(function () {
+        if (document.getElementById('modalRoot').innerHTML) return;
+        ui.receipt = emptyReceipt();
+        ui.receipt.notice = '카메라에서 돌아왔어요. 사진을 다시 찍거나 골라 주세요.';
+        renderReceiptModal();
+        toast('사진을 다시 골라 주세요', 3200);
+      }, 320);
     }
     if (ui.mode === 'quick') {
       var qa = document.getElementById('quickAmount');
@@ -440,7 +486,6 @@
         '<span class="am">' + C.won(c.amount) + '원 <b class="muted tiny">' + pctLabel(c.pct) + '</b></span></div>';
     }).join('') : '<div class="empty-note">아직 지출 내역이 없습니다.</div>';
 
-    var aiOn = !!(state.settings.geminiKey || state.settings.aiProvider === 'ollama');
     return [
       '<section class="grid kpi-grid">',
       kpi('이번 달 수입', C.won(s.totalIncome), '원', '월급 기준'),
@@ -448,22 +493,11 @@
       kpi(p.month + '월 고정지출 비중', pctText(s.fixedRatio), '', '월급 ' + C.won(s.salary) + ' · 남은 ' + C.won(s.remaining), s.fixedRatio >= 100 ? 'kpi-danger' : ''),
       kpi('저축·도약계좌', C.won(s.saving), '원', '저축 + 청년도약계좌', 'kpi-accent'),
       '</section>',
-      '<section class="grid two-col">',
+      /* ‘영수증 사진으로 입력’ 카드는 빠른 입력 화면에 이미 있어 홈에서는 숨깁니다(v1.5.5). */
+      '<section class="grid">',
       card(p.month + '월 지출 비중', '실지출 기준',
         '<div class="donut-wrap">' + donutSVG(cb, total, '총 지출', C.won(total) + '원') +
         '<div class="donut-legend">' + legend + '</div></div>'),
-      card('영수증 사진으로 자동 입력',
-        aiOn ? '<span class="ai-state on"><span class="led"></span>AI 연결됨</span>' : '<span class="ai-state"><span class="led"></span>AI 미설정</span>',
-        '<div class="receipt-cta">' +
-        '<p>마트 영수증 한 장을 찍으면 <b>식비·생필품</b>처럼 품목을 카테고리로 나눠 여러 줄로 자동 입력합니다. 저장 전에 금액과 합계를 확인·수정할 수 있어요.</p>' +
-        '<div class="row">' +
-        '<button type="button" class="btn primary" data-action="open-receipt">📷 영수증 사진으로 입력</button>' +
-        '<button type="button" class="btn" data-action="open-quick">⚡ 빠른 입력</button>' +
-        '<button type="button" class="btn" data-action="add-tx">＋ 직접 입력</button>' +
-        '</div>' +
-        (!aiOn ? '<p class="tiny">설정에서 Gemini API 키를 넣거나 집 PC의 Ollama 주소를 지정하면 사진 분석이 켜집니다. AI 없이도 품목을 직접 나눠 저장할 수 있어요.</p>' : '') +
-        '</div>')
-      ,
       '</section>',
       txCard(m, s)
     ].join('');
@@ -814,8 +848,6 @@
       '<button type="button" data-action="pick-file">🖼️ 앨범</button>' +
       '</div>' +
       '</div>' +
-      '<input id="quickReceiptCamera" type="file" accept="image/*" capture="environment" hidden>' +
-      '<input id="quickReceiptFile" type="file" accept="image/*" hidden>' +
 
       '<div class="quick-amount" data-filled="' + (q.amount ? '1' : '0') + '">' +
       '<input id="quickAmount" class="quick-amount-input" type="text" inputmode="numeric" enterkeyhint="done"' +
@@ -923,6 +955,7 @@
     document.getElementById('modalRoot').innerHTML = '';
     document.body.style.overflow = '';
     ui.receipt = null;
+    clearPickPending();
     if (renderSyncPending) { renderSyncPending = false; render(); }
   }
   function modalShell(title, body, footer, cls) {
@@ -1112,7 +1145,7 @@
   function emptyReceipt() {
     return {
       img: '', mime: '', items: [], rows: [], total: '', date: C.todayStr(),
-      method: state.settings.defaultMethod || '', store: '', status: 'idle', error: '', manual: false
+      method: state.settings.defaultMethod || '', store: '', status: 'idle', error: '', notice: '', manual: false
     };
   }
 
@@ -1127,9 +1160,11 @@
     var aiLabel = s.aiProvider === 'gemini'
       ? (s.geminiKey ? 'Gemini ' + s.geminiModel : 'Gemini 키 미설정')
       : ('Ollama ' + (s.ollamaModel || ''));
+    var notice = r.notice ? '<div class="alert info">' + esc(r.notice) + '</div>' : '';
 
     if (!r.img && !r.manual) {
-      return '<div class="drop" data-action="pick-file" tabindex="0" role="button">' +
+      return notice +
+        '<div class="drop" data-action="pick-file" tabindex="0" role="button">' +
         '<span class="big">🧾</span><span class="t">영수증 사진</span>' +
         '<span class="s">이 칸을 누르면 앨범이 열려요 · 카메라는 📷 버튼</span>' +
         '</div>' +
@@ -1137,8 +1172,6 @@
         '<button type="button" class="btn primary" data-action="pick-camera">📷 카메라로 바로 찍기</button>' +
         '<button type="button" class="btn" data-action="pick-file">🖼️ 앨범에서 고르기</button>' +
         '</div>' +
-        '<input id="receiptCamera" type="file" accept="image/*" capture="environment" hidden>' +
-        '<input id="receiptFile" type="file" accept="image/*" hidden>' +
         '<div class="alert info">사진은 이 기기에서만 쓰이고, AI를 쓸 때만 선택한 제공자로 전송됩니다. 키와 데이터는 이 브라우저(localStorage)에만 저장돼요.</div>' +
         '<div class="inline-actions"><button type="button" class="btn" data-action="receipt-manual">AI 없이 직접 입력</button>' +
         '<button type="button" class="btn ghost" data-action="open-settings">AI 설정</button></div>' +
@@ -1154,11 +1187,11 @@
       '</div></div>';
 
     if (r.status === 'loading') {
-      return head + '<div class="alert info"><span class="loader"><i></i><i></i><i></i></span> AI가 영수증 품목을 읽고 있어요…</div>';
+      return notice + head + '<div class="alert info"><span class="loader"><i></i><i></i><i></i></span> AI가 영수증 품목을 읽고 있어요…</div>';
     }
 
     if (r.status === 'idle' && !r.manual) {
-      return head +
+      return notice + head +
         '<div class="row inline-actions">' +
         '<button type="button" class="btn primary" data-action="receipt-analyze">✨ AI로 품목 분석</button>' +
         '<button type="button" class="btn" data-action="receipt-manual">직접 입력으로 시작</button>' +
@@ -1187,7 +1220,7 @@
       ? (Math.abs(diff) < 1 ? '영수증 총액과 일치합니다 ✓' : '영수증 총액과 ' + C.won(Math.abs(diff)) + '원 차이 (' + (diff > 0 ? '많음' : '적음') + ')')
       : '영수증 총액을 입력하면 합계를 검증합니다';
 
-    return head +
+    return notice + head +
       (r.error ? '<div class="alert error">' + esc(r.error) + '</div>' : '') +
       (r.items.length ? '<div class="card-sub">AI가 읽은 품목 ' + r.items.length + '개 → 카테고리별 ' + r.rows.length + '줄로 묶었습니다. 필요하면 줄을 나누세요.</div>' : '') +
       '<div class="rows">' + rows + '</div>' +
@@ -1208,11 +1241,33 @@
     openModal(modalShell('영수증으로 입력', receiptModalBody(), footer, 'wide'));
   }
 
+  /* 사진을 고르는 순간 따로 ‘AI 분석’ 버튼을 누르지 않아도 바로 읽습니다.
+     키가 없으면 어정쩡하게 끝나지 않고, 무엇이 막혔는지와 다음 행동을 보여 줍니다. */
+  function aiReady() {
+    var s = state.settings;
+    if (s.aiProvider === 'ollama') return !!(s.ollamaUrl || s.ollamaModel);
+    return !!(s.geminiKey && s.geminiModel);
+  }
+
+  function autoAnalyzePicked() {
+    var r = ui.receipt;
+    if (!r || !r.img) return;
+    if (!aiReady()) {
+      r.status = 'idle';
+      r.manual = false;
+      r.notice = '사진은 불러왔지만 AI 키가 없어 자동으로 읽지 않았어요. 설정에서 Gemini API 키를 넣으면 다음부터 사진을 고르는 즉시 품목을 읽습니다.';
+      renderReceiptModal();
+      return;
+    }
+    analyzeReceipt();
+  }
+
   function analyzeReceipt() {
     var r = ui.receipt;
     if (!r.img) return;
     r.status = 'loading';
     r.error = '';
+    r.notice = '';
     renderReceiptModal();
     var base64 = r.img.split(',')[1];
     var p = state.settings.aiProvider === 'ollama' ? analyzeWithOllama(base64) : analyzeWithGemini(base64, r.mime);
@@ -1297,7 +1352,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.5.4 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.5.5 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }
@@ -1950,13 +2005,16 @@
     });
   }
 
-  /* 영수증 사진 선택: 영수증 모달이 열려 있으면 모달 안의 input, 아니면 빠른 입력 화면의 input을 엽니다.
-     (두 화면이 같이 있을 수 있어 id 순서대로 먼저 있는 것을 씁니다 — 모달용이 먼저) */
-  function pickReceiptInput(target, kind) {
-    var ids = kind === 'camera' ? ['receiptCamera', 'quickReceiptCamera'] : ['receiptFile', 'quickReceiptFile'];
-    var input = null;
-    for (var i = 0; i < ids.length && !input; i++) input = document.getElementById(ids[i]);
-    if (input && target !== input) input.click();
+  /* 영수증 사진 선택: 카메라·앨범 input 은 본문 밖(#filePickRoot)에 한 벌씩만 있어
+     화면이 다시 그려져도 사라지지 않습니다(안드로이드에서 카메라 앱을 다녀온 뒤 사진이 사라지던 원인).
+     선택 창을 열기 전에 ‘선택 중’을 기억해 두었다가, 사진이 오면 영수증 모달 → AI 인식으로 이어집니다. */
+  function startReceiptPick(kind) {
+    if (!ui.receipt) ui.receipt = emptyReceipt();
+    markPickPending(kind);
+    var input = document.getElementById(kind === 'camera' ? 'receiptCamera' : 'receiptFile');
+    if (!input) { clearPickPending(); return; }
+    try { input.value = ''; } catch (e) { /* noop */ }
+    input.click();
   }
 
   function onClick(e) {
@@ -2130,8 +2188,8 @@
 
       /* 영수증 */
       case 'open-receipt': openReceiptModal(); break;
-      case 'pick-camera': pickReceiptInput(e.target, 'camera'); break;
-      case 'pick-file': pickReceiptInput(e.target, 'file'); break;
+      case 'pick-camera': startReceiptPick('camera'); break;
+      case 'pick-file': startReceiptPick('file'); break;
       case 'receipt-manual': {
         ui.receipt.manual = true;
         ui.receipt.status = 'ready';
@@ -2140,7 +2198,7 @@
         break;
       }
       case 'receipt-analyze': analyzeReceipt(); break;
-      case 'receipt-reset': ui.receipt = Object.assign({}, ui.receipt, { img: '', items: [], rows: [], status: 'idle', manual: false }); renderReceiptModal(); break;
+      case 'receipt-reset': ui.receipt = Object.assign({}, ui.receipt, { img: '', items: [], rows: [], status: 'idle', manual: false, error: '', notice: '' }); renderReceiptModal(); break;
       case 'receipt-save': saveReceipt(); break;
       case 'row-add': ui.receipt.rows.push({ category: '식비', name: '', amount: '' }); renderReceiptModal(); break;
       case 'row-del': ui.receipt.rows.splice(Number(el.getAttribute('data-idx')), 1); renderReceiptModal(); break;
@@ -2366,21 +2424,38 @@
 
   function onReceiptFile(input) {
     var file = input.files && input.files[0];
-    if (!file) return;
+    if (!file) { clearPickPending(); return; }
     /* 안드로이드 카메라 촬영 파일은 type 이 빈 문자열로 넘어오기도 합니다. */
-    if (file.type && !/^image\//.test(file.type)) { toast('이미지 파일을 선택해 주세요'); return; }
-    /* 빠른 입력 화면의 input으로 바로 고른 경우엔 아직 영수증 상태가 없습니다. */
-    if (!ui.receipt) ui.receipt = emptyReceipt();
+    if (file.type && !/^image\//.test(file.type)) {
+      clearPickPending();
+      input.value = '';
+      toast('이미지 파일을 선택해 주세요');
+      return;
+    }
+    clearPickPending();
+    /* 새 사진으로 새로 시작합니다. 모달이 먼저 열려 있던 경우엔 날짜·결제수단·가게 입력은 살립니다. */
+    var prev = ui.receipt;
+    var next = emptyReceipt();
+    if (prev && !prev.img) {
+      next.date = prev.date || next.date;
+      next.method = prev.method || next.method;
+      next.store = prev.store || next.store;
+    }
+    ui.receipt = next;
     fileToDataURL(file).then(function (url) {
       ui.receipt.img = url;
       ui.receipt.mime = file.type || 'image/jpeg';
       ui.receipt.status = 'idle';
       ui.receipt.manual = false;
       ui.receipt.error = '';
+      ui.receipt.notice = '';
       input.value = '';
+      /* 사진이 오자마자 영수증 모달을 맨 위에 열고(빠른 입력 화면 위) AI 인식을 시작합니다. */
       renderReceiptModal();
-      toast('사진을 불러왔습니다 · AI로 분석을 눌러 주세요');
-    }).catch(function (err) { toast(err.message || '사진을 읽지 못했습니다'); });
+      autoAnalyzePicked();
+    }).catch(function (err) {
+      toast(err.message || '사진을 읽지 못했습니다');
+    });
   }
 
   function onImportFile(input) {
@@ -2429,8 +2504,31 @@
   function setupInstall() {
     window.addEventListener('appinstalled', function () { toast('홈 화면에 설치했습니다'); });
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden) render();
+      /* 카메라 앱이 올라오면 화면이 가려집니다 — 이때를 기억해 두어야
+         앱이 새로 열렸을 때도 영수증 모달을 다시 띄울 수 있습니다. */
+      if (document.hidden) { rememberPickForReload(); return; }
+      /* 사진 선택 창에서 막 돌아온 순간에는 화면을 다시 그리지 않고 사진을 기다립니다. */
+      if (pickPending) { schedulePickReturn(); return; }
+      render();
     });
+  }
+
+  /* 카메라·앨범에서 돌아왔는데 사진이 넘어오지 않았으면(권한 취소·안드로이드 사진 전달 실패)
+     빠른 입력 화면에 멈추지 않고 영수증 모달을 다시 띄워 바로 다시 고를 수 있게 합니다. */
+  function schedulePickReturn() {
+    if (pickReturnTimer) clearTimeout(pickReturnTimer);
+    pickReturnTimer = setTimeout(function () {
+      pickReturnTimer = null;
+      if (!pickPending) return;
+      clearPickPending();
+      if (ui.receipt && ui.receipt.img) return;
+      if (!document.getElementById('modalRoot').innerHTML) {
+        ui.receipt = emptyReceipt();
+        ui.receipt.notice = '사진을 가져오지 못했어요. 다시 찍거나 골라 주세요.';
+        renderReceiptModal();
+      }
+      toast('사진을 다시 찍거나 골라 주세요', 3000);
+    }, 1500);
   }
 
   /* ================================================================ go */
