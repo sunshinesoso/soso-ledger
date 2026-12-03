@@ -982,10 +982,10 @@ svg.line { width: 100%; height: auto; display: block; }
 
 /* ------------------------------------------------------------------ 빠른 지출 입력 */
 .fab-quick {
-  bottom: 86px;
-  width: 46px;
-  height: 46px;
-  font-size: 20px;
+  bottom: 22px;
+  width: 48px;
+  height: 48px;
+  font-size: 21px;
   background: var(--surface);
   color: var(--primary-ink);
   border: 1px solid var(--line-strong);
@@ -1144,7 +1144,7 @@ body[data-theme="pink"] .quick-save { box-shadow: 0 10px 22px rgba(224, 100, 139
 
 @media (max-width: 620px) {
   .quick-entry { display: none; }
-  .fab-quick { right: 16px; bottom: 82px; }
+  .fab-quick { right: 16px; bottom: 18px; }
   body.quick-mode .app { padding: 10px 12px 20px; }
   .quick-view { gap: 9px; }
   .quick-amount { padding: 6px 14px 8px; border-radius: 16px; }
