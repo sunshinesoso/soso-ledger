@@ -1,5 +1,5 @@
 /*!
- * soso-ledger · cloud.js (v1.2.0)
+ * soso-ledger · cloud.js (v1.3.0)
  * Firebase Firestore 실시간 동기화.
  *
  *  - 위쪽 절반: 설정 코드 파서·공유 문서 경로·보안 규칙·동기화 판단 같은 "순수 로직"
@@ -16,7 +16,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (root) {
   'use strict';
 
-  var VERSION = '1.2.0';
+  var VERSION = '1.3.0';
   var SCHEMA = 1;
   var SDK_VERSION = '11.6.0';
   var CDN = 'https://www.gstatic.com/firebasejs/' + SDK_VERSION;
@@ -395,26 +395,48 @@
   }
 
   /**
-   * 연결 직후 어떻게 할지 결정합니다.
-   *   upload   : 클라우드가 비었으니 이 기기 데이터를 올린다
-   *   download : 이 기기는 건드리지 않은 예시 데이터 → 클라우드 것을 그대로 받는다
+   * 연결 직후 어떻게 할지 결정합니다. 기본은 “더 최근에 저장된 쪽”이 이깁니다.
+   *   upload   : 클라우드가 비었거나, 이 기기가 더 최근에 저장됨(newest-local)
+   *   download : 이 기기에 의미 있는 기록이 없거나, 클라우드가 더 최근에 저장됨(newest-cloud)
    *   same     : 이미 같은 내용 → 그냥 실시간 감시만 시작
-   *   choose   : 양쪽에 기록이 있음 → 사용자가 고른다
+   *   choose   : opts.manual === true 일 때만(설정의 “기록 직접 비교”) 사용자가 고른다
+   *
+   * localAt = 이 기기가 마지막으로 “사용자가 바꾼 기록”을 저장한 시각(ms).
+   *            앱이 스스로 만든 빈 달·예시 데이터는 여기에 넣지 않습니다(0 = 기록 없음).
    */
   function planMerge(localState, remoteDoc, opts) {
     var o = opts || {};
-    if (!remoteDoc || !remoteDoc.state) return { action: 'upload', reason: 'empty-cloud', local: summarizeState(localState), remote: null };
-    if (isRemoteEmpty(remoteDoc)) return { action: 'upload', reason: 'remote-empty', local: summarizeState(localState), remote: summarizeState(remoteDoc.state) };
-    if (sameData(localState, remoteDoc.state)) return { action: 'same', local: summarizeState(localState), remote: summarizeState(remoteDoc.state) };
-    if (looksUntouchedSample(localState, o.sample)) return { action: 'download', reason: 'local-sample', local: summarizeState(localState), remote: summarizeState(remoteDoc.state) };
-    return {
-      action: 'choose',
-      reason: 'both-have-data',
-      local: summarizeState(localState),
-      remote: summarizeState(remoteDoc.state),
-      remoteUpdatedAt: Number(remoteDoc.updatedAt) || 0,
-      remoteUpdatedBy: str(remoteDoc.updatedBy)
-    };
+    var localSum = summarizeState(localState);
+    if (!remoteDoc || !remoteDoc.state) return { action: 'upload', reason: 'empty-cloud', local: localSum, remote: null };
+    var remoteSum = summarizeState(remoteDoc.state);
+    var remoteAt = Number(remoteDoc.updatedAt) || 0;
+    var localAt = Number(o.localAt) || 0;
+    var meta = { remoteUpdatedAt: remoteAt, remoteUpdatedBy: str(remoteDoc.updatedBy), localAt: localAt };
+    var out;
+    if (isRemoteEmpty(remoteDoc)) {
+      out = { action: 'upload', reason: 'remote-empty', local: localSum, remote: remoteSum };
+      return Object.assign(out, meta);
+    }
+    /* 이 기기에 의미 있는 기록이 없거나, 아직 예시 데이터 그대로 → 클라우드 것을 받는다 */
+    if (!localSum.hasData || looksUntouchedSample(localState, o.sample)) {
+      out = { action: 'download', reason: 'local-sample', local: localSum, remote: remoteSum };
+      return Object.assign(out, meta);
+    }
+    if (sameData(localState, remoteDoc.state)) {
+      out = { action: 'same', reason: 'same', local: localSum, remote: remoteSum };
+      return Object.assign(out, meta);
+    }
+    out = { action: 'choose', reason: 'both-have-data', local: localSum, remote: remoteSum };
+    Object.assign(out, meta);
+    if (o.manual === true) return out;              /* 사용자가 직접 비교를 눌렀을 때만 모달 */
+    if (remoteAt >= localAt) {                       /* 기록 없음(0)이면 클라우드가 이김 */
+      out.action = 'download';
+      out.reason = 'newest-cloud';
+    } else {
+      out.action = 'upload';
+      out.reason = 'newest-local';
+    }
+    return out;
   }
 
   /* 다른 기기 시계가 앞서 있어도 새 변경이 항상 더 큰 값이 되게 합니다 */
@@ -508,6 +530,7 @@
     }
     function isApplying() { return applying > 0; }
     function getStatus() { return { status: status, detail: detail, lastSyncedAt: lastSyncedAt, lastRemoteAt: lastRemoteAt }; }
+    function localChangedAt() { return o.getLocalAt ? (Number(o.getLocalAt()) || 0) : 0; }
 
     function signature(state) { return JSON.stringify(sanitizeStateForCloud(state, !!(o.includeKeys && o.includeKeys()))); }
 
@@ -603,9 +626,19 @@
         .then(function (doc) {
           remoteDoc = doc || null;
           if (doc && doc.updatedAt) seenRemoteAt = Math.max(seenRemoteAt, Number(doc.updatedAt) || 0);
-          var plan = planMerge(o.getState(), doc, { sample: o.sample ? o.sample() : null });
+          var plan = planMerge(o.getState(), doc, {
+            sample: o.sample ? o.sample() : null,
+            localAt: localChangedAt(),
+            manual: p.manual === true
+          });
           if (p.choice === 'cloud') return resolveChoice('cloud', doc);
           if (p.choice === 'local') return resolveChoice('local', doc);
+          /* 자동으로 한쪽을 덮어쓰기 전에 앱이 직전 기록을 백업할 수 있게 알립니다 */
+          if (plan.reason === 'newest-cloud' || plan.reason === 'newest-local') {
+            if (o.onAutoMerge) {
+              try { o.onAutoMerge(plan, doc); } catch (e) { /* 백업 실패해도 동기화는 계속 */ }
+            }
+          }
           if (plan.action === 'upload') {
             return push('init', true).then(function (r) { startWatch(); return { ok: r.ok, plan: plan, pushed: r }; });
           }
@@ -654,6 +687,25 @@
       setStatus('local');
     }
 
+    /* 설정의 “기록 직접 비교” — 읽기만 하고 아무것도 바꾸지 않습니다. manual 계획이라 다르면 choose가 나옵니다 */
+    function compare() {
+      return Promise.resolve()
+        .then(function () { return o.transport.read(); })
+        .then(function (doc) {
+          remoteDoc = doc || null;
+          if (doc && doc.updatedAt) seenRemoteAt = Math.max(seenRemoteAt, Number(doc.updatedAt) || 0);
+          var plan = planMerge(o.getState(), doc, {
+            sample: o.sample ? o.sample() : null,
+            localAt: localChangedAt(),
+            manual: true
+          });
+          return { ok: true, plan: plan, remote: doc || null };
+        })
+        .catch(function (err) {
+          return { ok: false, error: describeError(err), plan: null, remote: null };
+        });
+    }
+
     /* 수동으로 클라우드 내용을 당겨오기 (설정의 “클라우드에서 가져오기”) */
     function pull() {
       if (stopped) return Promise.resolve({ ok: false, error: '먼저 클라우드에 연결해 주세요' });
@@ -676,12 +728,14 @@
       resolveChoice: resolveChoice,
       push: push,
       pull: pull,
+      compare: compare,
       schedule: schedule,
       handleRemote: handleRemote,
       stop: stop,
       isApplying: isApplying,
       getStatus: getStatus,
-      lastRemoteAt: function () { return lastRemoteAt; }
+      lastRemoteAt: function () { return lastRemoteAt; },
+      lastRemoteDoc: function () { return remoteDoc; }
     };
   }
 

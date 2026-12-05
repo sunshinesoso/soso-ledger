@@ -11,6 +11,8 @@
   var UI_KEY = 'soso-ledger:ui:v1';
   /* 동기화 기기 ID·마지막 동기화 시각은 '데이터'가 아니라 기기 정보라 따로 둡니다(클라우드로 나가지 않음) */
   var SYNC_KEY = 'soso-ledger:sync:v1';
+  /* 자동으로 한쪽 기록을 덮어쓰기 직전에 둔 직전 기록(최신 한 개만) */
+  var AUTO_BACKUP_KEY = 'soso-ledger-auto-backup';
   /* 영수증 사진 선택 창(카메라·앨범)을 다녀오는 동안의 상태 — 페이지가 새로 열려도 살아남도록 sessionStorage */
   var PICK_KEY = 'soso-ledger:pick:v1';
   var pickPending = null, pickReturnTimer = null;
@@ -88,21 +90,29 @@
     try { raw = localStorage.getItem(STORE_KEY); } catch (e) { raw = null; }
     if (!raw) {
       var seeded = C.sampleState();
-      persist(seeded);
+      persist(seeded, { auto: true });
       return seeded;
     }
     try { return C.normalizeState(JSON.parse(raw)); } catch (e) {
       toast('저장된 데이터를 읽지 못해 예시 데이터로 시작합니다');
       var s = C.sampleState();
-      persist(s);
+      persist(s, { auto: true });
       return s;
     }
   }
 
-  function persist(next) {
+  /* persist(next, opts)
+     opts.auto = 앱이 스스로 만든 저장(빈 달 자동 생성·예시 데이터·원격 적용 등).
+     그때는 “이 기기가 사용자 기록을 바꾼 시각”(localChangedAt)을 올리지 않습니다.
+     올리면 앱을 열기만 해도 이 기기가 항상 최신으로 판정되어 클라우드 최신 기록을 못 받습니다. */
+  function persist(next, opts) {
     if (next) state = next;
+    var auto = !!(opts && opts.auto);
     try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
     catch (e) { toast('저장 공간이 부족합니다. 백업 후 정리해 주세요'); }
+    if (!auto && (!syncEngine || !syncEngine.isApplying())) {
+      saveSyncMeta({ localChangedAt: Date.now() });
+    }
     /* 저장은 항상 이 기기에 먼저. 연결돼 있으면 Firestore에도 이어서 씁니다.
        원격 스냅샷을 적용하는 중에는 엔진이 스스로 걸러 냅니다(무한 루프 방지). */
     if (syncEngine) syncEngine.schedule();
@@ -123,7 +133,7 @@
       var prev = state.months[C.addMonths(ym, -1)];
       var salary = prev ? prev.salary : (C.num(state.settings.defaultSalary) || 0);
       state.months[ym] = C.emptyMonth(ym, salary);
-      persist();
+      persist(null, { auto: true });   /* 사용자가 고친 게 아니라 화면을 그리려고 만든 빈 달 */
     }
     return state.months[ym];
   }
@@ -1108,7 +1118,7 @@
     var saved = C.normalizeGeminiModel(s.geminiModel);
     if (s.geminiModel !== saved) {
       s.geminiModel = saved;
-      persist();
+      persist(null, { auto: true });
     }
 
     var models = C.geminiModelsToTry(saved);
@@ -1119,7 +1129,7 @@
       /* 폴백 모델로 성공했으면 그 모델을 다음부터 씁니다. */
       if (state.settings.geminiModel !== res.model) {
         state.settings.geminiModel = res.model;
-        persist();
+        persist(null, { auto: true });
         toast('Gemini 모델을 ' + res.model + '로 바꿔 분석했습니다');
       }
       return res.text;
@@ -1340,19 +1350,22 @@
       '<p class="tiny">모델은 <span class="kbd">gemini-3.5-flash-lite</span>를 권장합니다. 새로 발급한 API 키는 예전 모델(gemini-2.5-flash)을 쓸 수 없어서, 그 모델이 저장돼 있으면 자동으로 바꾸고, 호출이 실패하면 gemini-3.8-flash → gemini-2.5-flash-lite → gemini-1.5-flash 순서로 다시 시도합니다.</p>' +
       '<p>키는 이 브라우저에만 저장되고 서버로 보내지 않습니다. 집 PC의 Ollama는 <span class="kbd">OLLAMA_ORIGINS</span> 설정이 필요할 수 있어요. 폰에서 쓰려면 같은 와이파이의 PC 주소(예: http://192.168.0.10:11434)를 넣으세요.</p></div>' +
 
-      '<div class="settings-section"><h3>데이터 백업</h3><p>JSON 파일은 만일을 대비한 사본입니다. 클라우드 동기화를 켜면 PC·폰이 자동으로 맞춰지고, 끄면 이 기기 브라우저에만 저장됩니다.</p>' +
+      '<div class="settings-section"><h3>데이터 백업</h3><p>JSON 파일은 만일을 대비한 사본입니다. 클라우드 동기화를 켜면 PC·폰이 자동으로 맞춰지고, 끄면 이 기기 브라우저에만 저장됩니다.<br>기록을 자동으로 덮어쓸 때는 직전 기록을 자동으로 백업해 둡니다.</p>' +
       '<div class="inline-actions">' +
       '<button type="button" class="btn" data-action="export-json">⬇ JSON 내보내기</button>' +
       '<button type="button" class="btn" data-action="import-json">⬆ 불러오기</button>' +
+      '<button type="button" class="btn" data-action="restore-auto-backup">↩ 자동 백업 복원</button>' +
       '<button type="button" class="btn danger" data-action="reset-sample">예시 데이터로 초기화</button>' +
       '<button type="button" class="btn primary" data-action="reset-keep-expected">✨ 이번 달 새로 시작 (고정지출 예상만 남기기)</button>' +
       '<button type="button" class="btn danger" data-action="clear-keep-cards">🧹 데이터 비우기 (카드 분류만 남기기)</button>' +
-      '</div><input id="importFile" type="file" accept="application/json,.json" hidden></div>' +
+      '</div>' +
+      '<p class="tiny muted" id="autoBackupInfo">자동 백업: ' + esc(autoBackupLabel(readAutoBackup())) + '</p>' +
+      '<input id="importFile" type="file" accept="application/json,.json" hidden></div>' +
 
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.5.5 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.6.0 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }
@@ -1385,6 +1398,54 @@
     var d = new Date(n);
     if (isNaN(d.getTime())) return '';
     return (d.getMonth() + 1) + '.' + C.pad2(d.getDate()) + ' ' + C.pad2(d.getHours()) + ':' + C.pad2(d.getMinutes());
+  }
+
+  /* ---------------------------------------------------------------- 자동 백업
+     자동으로 한쪽을 덮어쓰기 직전에 사라질 쪽 기록을 한 개만 남깁니다.
+       dir 'cloud-won' — 클라우드 최신 기록을 받아와서 이 기기 기록이 사라질 때(백업 = 이 기기 기록)
+       dir 'local-won' — 이 기기 기록을 올려서 클라우드 기록이 사라질 때(백업 = 클라우드 기록) */
+  function readAutoBackup() {
+    try {
+      var b = JSON.parse(localStorage.getItem(AUTO_BACKUP_KEY) || 'null');
+      return b && b.state ? b : null;
+    } catch (e) { return null; }
+  }
+  function saveAutoBackup(dir, snapshot) {
+    if (!snapshot) return;
+    try {
+      localStorage.setItem(AUTO_BACKUP_KEY, JSON.stringify({ at: Date.now(), dir: dir, state: snapshot }));
+    } catch (e) { /* 용량이 부족하면 백업만 못 남김 — 동기화는 계속 */ }
+  }
+  function autoBackupLabel(b) {
+    if (!b) return '자동 백업 없음';
+    return fmtDateTime(b.at) + ' · ' + (b.dir === 'cloud-won'
+      ? '클라우드 최신 기록을 받기 전 이 기기 기록'
+      : '이 기기 기록으로 덮어쓰기 전 클라우드 기록');
+  }
+  /* 엔진이 자동으로 어느 한쪽을 덮어쓰기 직전에 부릅니다.
+     덮어써서 사라질 쪽(이 기기 또는 클라우드) 기록을 남깁니다. */
+  function handleAutoMerge(plan, doc) {
+    if (!plan) return;
+    if (plan.reason === 'newest-cloud') saveAutoBackup('cloud-won', C.normalizeState(state));
+    else if (plan.reason === 'newest-local') saveAutoBackup('local-won', doc && doc.state ? doc.state : null);
+  }
+
+  function restoreAutoBackup() {
+    var b = readAutoBackup();
+    if (!b) { toast('복원할 자동 백업이 없어요'); return; }
+    var when = fmtDateTime(b.at) || '알 수 없는 시각';
+    var what = b.dir === 'cloud-won' ? '클라우드 최신 기록을 받기 전의 이 기기 기록' : '이 기기 기록으로 덮어쓰기 전의 클라우드 기록';
+    if (!window.confirm(when + ' ' + what + '으로 되돌릴까요?\n지금 화면의 기록은 이 자동 백업 내용으로 바뀝니다.')) return;
+    var keepCloud = state.settings.cloud;
+    var keepKey = state.settings.geminiKey;
+    state = C.normalizeState(b.state);
+    state.settings.cloud = keepCloud;                       /* 연결 정보는 지금 것을 그대로 */
+    if (!(keepCloud && keepCloud.includeKeys)) state.settings.geminiKey = keepKey;
+    persist();                                              /* 사용자가 되돌린 것이니 클라우드에도 반영 */
+    focusOnData();
+    closeModal();
+    render();
+    toast(when + ' 자동 백업으로 되돌렸어요', 3600);
   }
 
   function summaryLine(sum) {
@@ -1476,13 +1537,14 @@
       (connected
         ? '<button type="button" class="btn sm" data-action="cloud-sync-now">⬆ 지금 올리기</button>' +
           '<button type="button" class="btn sm" data-action="cloud-pull">⬇ 클라우드에서 가져오기</button>' +
+          '<button type="button" class="btn sm" data-action="cloud-compare">☁️ 기록 직접 비교</button>' +
           '<button type="button" class="btn sm ghost" data-action="cloud-disconnect">연결 끊기</button>'
         : '') +
       '</div>';
     return '<div class="settings-section" id="cloudSection">' +
       '<h3>☁️ 클라우드 동기화 <span class="tiny muted">· PC·폰 공유</span></h3>' +
       '<div id="cloudStatusRow">' + cloudStatusRowHTML() + '</div>' +
-      '<p>같은 공유 ID·비밀번호를 넣은 기기끼리 기록이 새로고침 없이 맞춰집니다. 연결하지 않아도 이 기기 저장은 그대로 동작해요.</p>' +
+      '<p>같은 공유 ID·비밀번호를 넣은 기기끼리 기록이 새로고침 없이 맞춰집니다. 앱을 열면 양쪽 중 <b>더 최근에 저장된 기록</b>을 자동으로 적용하고, 덮어쓰기 직전 기록은 자동 백업해 둡니다. 연결하지 않아도 이 기기 저장은 그대로 동작해요.</p>' +
       form + actions +
       '<details class="guide"><summary>Firebase 무료 DB 만드는 방법 (요약)</summary><ol>' + steps + '</ol>' +
       '<p class="tiny muted">무료(Spark) 요금제로 충분해요 — 하루 읽기 5만 회·쓰기 2만 회까지 무료이고, 가계부는 하루 수십 번만 씁니다.</p></details>' +
@@ -1556,7 +1618,7 @@
       return null;
     }
     state.settings.cloud.config = parsed.config;
-    persist();
+    persist(null, { auto: true });   /* 연결 설정은 기록이 아니라 기기 설정 */
     if (meta) meta.textContent = configMetaText();
     el.value = '';
     if (showToast) toast('설정을 읽었습니다 · ' + (parsed.config.projectId || 'projectId') + ' · 이제 “클라우드에 연결”을 눌러 주세요', 4200);
@@ -1604,13 +1666,12 @@
       pinHash: v.pinHash || cs.pinHash,
       includeKeys: form.includeKeys
     });
-    persist();
+    persist(null, { auto: true });   /* 연결 설정은 기록이 아니라 기기 설정 */
     toast('클라우드에 연결하는 중…', 1600);
     beginSync(state.settings.cloud).then(function (res) {
       if (!res) return;
-      if (res.needsChoice) { showChoiceModal(res.remote, res.plan); return; }
       if (!res.ok) { toast(res.error || '연결하지 못했어요', 5200); }
-      else toast('실시간 동기화를 시작했어요', 3200);
+      else if (!isAutoMergePlan(res.plan)) toast('실시간 동기화를 시작했어요', 3200);
       rerenderSettings();
     });
   }
@@ -1641,6 +1702,8 @@
       setState: applyRemoteState,
       mergeLocal: mergeRemoteState,
       sample: function () { return C.sampleState(); },
+      getLocalAt: function () { return syncMeta().localChangedAt || 0; },
+      onAutoMerge: handleAutoMerge,
       now: function () { return Date.now(); },
       onStatus: function (s, d) {
         syncStatus = s;
@@ -1665,6 +1728,7 @@
       clearTimeout(connectTimer);
       refreshSyncUI();
       updateSyncBadge();
+      notifyAutoMerge(res && res.plan);
       return res;
     }, function (err) {
       clearTimeout(connectTimer);
@@ -1672,10 +1736,23 @@
     });
   }
 
+  /* 모달 대신 짧게 알립니다. 같은 내용·예시 데이터는 조용히. */
+  function notifyAutoMerge(plan) {
+    if (!plan) return;
+    if (plan.reason === 'newest-cloud') {
+      toast('클라우드의 최신 기록(' + fmtDateTime(plan.remoteUpdatedAt) + ')을 불러왔어요', 3600);
+    } else if (plan.reason === 'newest-local') {
+      toast('이 기기의 최신 기록을 클라우드에 올렸어요', 3600);
+    }
+  }
+  function isAutoMergePlan(plan) {
+    return !!plan && (plan.reason === 'newest-cloud' || plan.reason === 'newest-local');
+  }
+
   /* 원격 스냅샷 적용 — 엔진이 applying 플래그를 켜 둔 상태라 persist()가 push로 이어지지 않습니다 */
   function applyRemoteState(next) {
     state = C.normalizeState(next);
-    persist();
+    persist(null, { auto: true });   /* 클라우드에서 받은 것 — 이 기기 변경 시각을 올리지 않음 */
     document.body.dataset.theme = state.theme;
     renderForRemote();
   }
@@ -1701,7 +1778,8 @@
     render();
   }
 
-  function showChoiceModal(remote, plan) {
+  function showChoiceModal(remote, plan, opts) {
+    var o = opts || {};
     var p = plan || {
       local: CL.summarizeState(state),
       remote: CL.summarizeState(remote && remote.state),
@@ -1717,18 +1795,26 @@
       '<div class="cb-sub">' + esc(summaryLine(p.local)) + '</div>' +
       '<div class="tiny muted" style="margin-top:4px">공유 ID ' + esc(state.settings.cloud.ledgerId || '') + '</div></div>' +
       '</div>' +
-      '<p class="tiny muted">덮어쓰면 반대쪽 기록은 사라져요. 잘 모르겠으면 “클라우드 데이터 불러오기”를 고르세요.</p>';
+      '<p class="tiny muted">덮어쓰면 반대쪽 기록은 화면에서 사라져요. 사라지는 쪽은 자동 백업되니 설정 → 데이터 백업의 “↩ 자동 백업 복원”으로 되돌릴 수 있습니다.</p>';
     var footer =
       '<div class="choice-actions">' +
       '<button type="button" class="btn danger" data-action="cloud-choice-local">이 기기로 덮어쓰기</button>' +
       '<button type="button" class="btn primary" data-action="cloud-choice-cloud">클라우드 데이터 불러오기</button>' +
-      '<button type="button" class="btn ghost wide" data-action="cloud-dismiss">나중에</button>' +
+      (o.manual
+        ? '<button type="button" class="btn ghost wide" data-action="close-modal">닫기</button>'
+        : '<button type="button" class="btn ghost wide" data-action="cloud-dismiss">나중에</button>') +
       '</div>';
     openModal(modalShell('클라우드에 기록이 있어요', body, footer, 'narrow'));
   }
 
   function chooseCloud(kind) {
     if (!syncEngine) { closeModal(); return; }
+    /* 사용자가 골라 덮어쓸 때도 사라지는 쪽을 자동 백업해 둡니다 */
+    if (kind === 'cloud') saveAutoBackup('cloud-won', C.normalizeState(state));
+    else {
+      var remoteDoc = syncEngine.lastRemoteDoc && syncEngine.lastRemoteDoc();
+      saveAutoBackup('local-won', remoteDoc && remoteDoc.state ? remoteDoc.state : null);
+    }
     closeModal();
     syncEngine.resolveChoice(kind).then(function (r) {
       if (!r || !r.ok) toast('연결을 마치지 못했어요', 4200);
@@ -1737,11 +1823,23 @@
     });
   }
 
+  /* 설정의 “기록 직접 비교” — 사용자가 원할 때만 예전 선택 모달을 엽니다 */
+  function compareCloud() {
+    if (!syncEngine) { toast('먼저 클라우드에 연결해 주세요'); return; }
+    syncEngine.compare().then(function (r) {
+      if (!r || !r.ok) { toast((r && r.error) || '클라우드 기록을 읽지 못했어요', 4800); return; }
+      var plan = r.plan || {};
+      if (plan.action === 'same') { toast('양쪽 기록이 같아요'); return; }
+      if (!r.remote || !r.remote.state) { toast('클라우드에 저장된 기록이 없어요'); return; }
+      showChoiceModal(r.remote, plan, { manual: true });
+    });
+  }
+
   function dismissChoice() {
     if (syncEngine) syncEngine.stop();
     syncEngine = null;
     state.settings.cloud.enabled = false;
-    persist();
+    persist(null, { auto: true });   /* 연결 설정만 바뀜 */
     closeModal();
     syncStatus = 'local';
     syncDetail = '';
@@ -1753,7 +1851,7 @@
     if (!window.confirm('클라우드 연결을 끊을까요? 이 기기의 기록은 그대로 남고, 클라우드에 저장된 기록도 지워지지 않습니다.')) return;
     stopSync();
     state.settings.cloud.enabled = false;
-    persist();
+    persist(null, { auto: true });   /* 연결 설정만 바뀜 */
     refreshSyncUI();
     rerenderSettings();
     toast('이 기기 브라우저에만 저장합니다');
@@ -1784,6 +1882,7 @@
   function pullCloud() {
     if (!syncEngine) { toast('먼저 클라우드에 연결해 주세요'); return; }
     if (!window.confirm('클라우드에 저장된 최신 기록으로 이 기기를 덮어쓸까요? 이 기기의 기록은 사라집니다.')) return;
+    saveAutoBackup('cloud-won', C.normalizeState(state));   /* 덮어쓰기 직전 이 기기 기록 */
     syncEngine.pull().then(function (r) {
       if (r && r.ok) toast(r.applied ? '클라우드 기록을 불러왔습니다' : '이미 최신 상태예요');
       else toast((r && r.error) || '가져오지 못했어요', 4800);
@@ -1847,9 +1946,7 @@
     if (!CL) return;
     var cs = state.settings.cloud;
     if (cs.enabled && cs.config && cs.docId) {
-      beginSync(cs).then(function (res) {
-        if (res && res.needsChoice) showChoiceModal(res.remote, res.plan);
-      });
+      beginSync(cs);   /* 모달 없이 더 최근 기록을 자동 적용하고, 결과는 토스트로 알립니다 */
     }
     /* 끊겼다가 돌아오면 한 번 더 시도합니다 */
     function retryIfNeeded() {
@@ -2261,6 +2358,7 @@
         break;
       }
       case 'export-json': exportJSON(); break;
+      case 'restore-auto-backup': restoreAutoBackup(); break;
       case 'import-json': { var f = document.getElementById('importFile'); if (f) f.click(); break; }
       case 'reset-sample': {
         if (!window.confirm('모든 기록을 지우고 예시 데이터로 되돌릴까요? (먼저 JSON 백업을 권장합니다)')) break;
@@ -2319,6 +2417,7 @@
       case 'cloud-disconnect': disconnectCloud(); break;
       case 'cloud-sync-now': syncNow(); break;
       case 'cloud-pull': pullCloud(); break;
+      case 'cloud-compare': compareCloud(); break;
       case 'cloud-copy-rules': copyRules(); break;
       case 'cloud-choice-cloud': chooseCloud('cloud'); break;
       case 'cloud-choice-local': chooseCloud('local'); break;

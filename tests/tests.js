@@ -497,7 +497,7 @@
 
     /* ---------------------------------------------------- 클라우드: firebaseConfig 파서 */
     var CL = root.SosoCloud;
-    ok('클라우드: 모듈 로드', !!CL && CL.VERSION === '1.2.0', CL && CL.VERSION);
+    ok('클라우드: 모듈 로드', !!CL && CL.VERSION === '1.3.0', CL && CL.VERSION);
 
     var pasted = '// Firebase 콘솔에서 복사\nconst firebaseConfig = {\n  apiKey: "AIzaSyTESTKEY1234",\n  authDomain: "soso-home.firebaseapp.com",\n  projectId: "soso-home",\n  storageBucket: "soso-home.firebasestorage.app",\n  messagingSenderId: "1234567890",\n  appId: "1:1234567890:web:abcdef"\n};';
     var p1 = CL.parseFirebaseConfig(pasted);
@@ -566,8 +566,29 @@
     eq('클라우드: 내용이 같으면 그대로', CL.planMerge(C.sampleState(), sampleDoc).action, 'same');
     eq('클라우드: 건드리지 않은 예시 데이터는 클라우드 것을 받음',
       CL.planMerge(C.sampleState(), CL.makeDoc(st, { now: 2000, deviceId: 'B' }), { sample: C.sampleState() }).action, 'download');
-    eq('클라우드: 양쪽에 기록이 있으면 사용자 선택',
-      CL.planMerge(st, sampleDoc, { sample: C.sampleState() }).action, 'choose');
+
+    /* 양쪽에 기록이 있고 다를 때 — 기본은 더 최근에 저장한 쪽 */
+    var otherSt = C.normalizeState({ months: { '2026-12': { ym: '2026-12', txs: [{ date: '2026-12-02', amount: 2000, category: '식비' }] } } });
+    var otherDoc = CL.makeDoc(otherSt, { now: 5000, deviceId: 'PC' });
+    var pm1 = CL.planMerge(st, otherDoc, { sample: C.sampleState(), localAt: 1000 });
+    ok('자동 병합: 클라우드가 최신 → download(newest-cloud)', pm1.action === 'download' && pm1.reason === 'newest-cloud', pm1);
+    eq('자동 병합: 판단에 쓴 시각', [pm1.remoteUpdatedAt, pm1.localAt], [5000, 1000]);
+    var pm2 = CL.planMerge(st, otherDoc, { sample: C.sampleState(), localAt: 9000 });
+    ok('자동 병합: 이 기기가 최신 → upload(newest-local)', pm2.action === 'upload' && pm2.reason === 'newest-local', pm2);
+    var pm3 = CL.planMerge(st, otherDoc, { sample: C.sampleState() });
+    eq('자동 병합: 이 기기 저장 시각이 없으면(0) 클라우드가 이김', [pm3.action, pm3.reason], ['download', 'newest-cloud']);
+    var pm4 = CL.planMerge(st, otherDoc, { sample: C.sampleState(), localAt: 5000 });
+    eq('자동 병합: 시각이 같으면 클라우드가 이김', [pm4.action, pm4.reason], ['download', 'newest-cloud']);
+    var pm5 = CL.planMerge(st, otherDoc, { sample: C.sampleState(), localAt: 9000, manual: true });
+    eq('자동 병합: 직접 비교(manual)만 choose', [pm5.action, pm5.reason], ['choose', 'both-have-data']);
+    var pm6 = CL.planMerge(st, CL.makeDoc(st, { now: 5000, deviceId: 'PC' }), { sample: C.sampleState(), localAt: 1000 });
+    eq('자동 병합: 내용이 같으면 조용히 same', pm6.action, 'same');
+    /* 앱이 화면을 그리려고 빈 달만 자동 생성한 상태(localChangedAt은 그대로) — 클라우드 최신을 받아야 함 */
+    var autoMonth = {}
+    autoMonth[C.todayStr().slice(0, 7)] = C.emptyMonth(C.todayStr().slice(0, 7), 0);
+    var pm7 = CL.planMerge(C.normalizeState({ months: autoMonth }), CL.makeDoc(st, { now: 5000, deviceId: 'PC' }),
+      { sample: C.sampleState(), localAt: 9000 });
+    eq('자동 병합: 자동 생성한 빈 달뿐이면 이 기기가 “최신”이어도 클라우드를 받음', [pm7.action, pm7.reason], ['download', 'local-sample']);
     eq('클라우드: updatedAt은 항상 더 커짐',
       [CL.nextUpdatedAt(1000, 0), CL.nextUpdatedAt(1000, 1000), CL.nextUpdatedAt(1000, 5000)], [1000, 1001, 5001]);
 
@@ -724,43 +745,67 @@
                   eq('엔진: 두 기기 내용이 같아짐', CL.comparable(sA), CL.comparable(sB));
                   eA.stop(); eB.stop();
 
-                  /* 3) 양쪽에 기록 → 사용자 선택 */
-                  var cloud4 = fakeCloud();
+                  /* 3) 양쪽에 기록이 다름 → 더 최근 쪽 자동 적용 (모달 없음) */
                   var remoteState = C.normalizeState({ months: { '2026-12': month('2026-12', [tx('01', 9000), tx('02', 3000)]) } });
+                  var cloud4 = fakeCloud();
                   cloud4.doc = CL.makeDoc(remoteState, { now: 5000, deviceId: 'PC' });
                   var sLocal = C.normalizeState({ months: { '2026-12': month('2026-12', [tx('05', 1200)]) } });
+                  var merge4 = [];
                   var e4 = CL.createSyncEngine({
                     transport: fakeTransport(cloud4), timers: fakeTimers(), deviceId: 'PHONE',
                     getState: function () { return sLocal; },
                     setState: function (next) { sLocal = C.normalizeState(next); },
                     sample: function () { return C.sampleState(); },
+                    getLocalAt: function () { return 1000; },     /* 이 기기 기록은 예전에 저장됨 */
+                    onAutoMerge: function (plan, doc) { merge4.push({ plan: plan, doc: doc }); },
                     now: function () { return 1000; }
                   });
                   return e4.connect({}).then(function (res4) {
-                    ok('엔진: 양쪽에 기록이 있으면 선택을 물음', res4.needsChoice === true && res4.plan.action === 'choose', res4);
-                    eq('엔진: 선택 전에는 쓰지 않음', cloud4.writes, 0);
-                    var before4 = cloud4.doc.updatedAt;
-                    return e4.resolveChoice('local').then(function (r4) {
-                      ok('엔진: 이 기기로 덮어쓰기', r4.ok && cloud4.writes === 1 && cloud4.doc.state.months['2026-12'].txs.length === 1, { r: r4, writes: cloud4.writes });
-                      ok('엔진: 덮어쓴 문서가 더 최신', cloud4.doc.updatedAt > before4, [before4, cloud4.doc.updatedAt]);
-                      e4.stop();
+                    ok('엔진: 클라우드가 최신이면 모달 없이 바로 받음', !res4.needsChoice && res4.plan.action === 'download' && res4.plan.reason === 'newest-cloud', res4);
+                    eq('엔진: 클라우드 기록이 이 기기에 적용됨', sLocal.months['2026-12'].txs.length, 2);
+                    eq('엔진: 받기만 하고 쓰지 않음', cloud4.writes, 0);
+                    ok('엔진: 자동 적용 직전 백업 알림(newest-cloud)', merge4.length === 1 && merge4[0].plan.reason === 'newest-cloud' && !!merge4[0].doc.state, merge4);
+                    e4.stop();
 
-                      var cloud5 = fakeCloud();
-                      cloud5.doc = CL.makeDoc(remoteState, { now: 5000, deviceId: 'PC' });
-                      var s5 = C.normalizeState({ months: { '2026-12': month('2026-12', [tx('05', 1200)]) } });
-                      var e5 = CL.createSyncEngine({
-                        transport: fakeTransport(cloud5), timers: fakeTimers(), deviceId: 'PHONE',
-                        getState: function () { return s5; },
-                        setState: function (next) { s5 = C.normalizeState(next); },
+                    var cloud5 = fakeCloud();
+                    cloud5.doc = CL.makeDoc(remoteState, { now: 5000, deviceId: 'PC' });
+                    var s5 = C.normalizeState({ months: { '2026-12': month('2026-12', [tx('05', 1200), tx('06', 500)]) } });
+                    var merge5 = [];
+                    var e5 = CL.createSyncEngine({
+                      transport: fakeTransport(cloud5), timers: fakeTimers(), deviceId: 'PHONE',
+                      getState: function () { return s5; },
+                      setState: function (next) { s5 = C.normalizeState(next); },
+                      sample: function () { return C.sampleState(); },
+                      getLocalAt: function () { return 9000; },     /* 이 기기가 더 최근 */
+                      onAutoMerge: function (plan, doc) { merge5.push({ plan: plan, doc: doc }); },
+                      now: function () { return 9000; }
+                    });
+                    return e5.connect({}).then(function (r5a) {
+                      ok('엔진: 이 기기가 최신이면 모달 없이 올림', !r5a.needsChoice && r5a.plan.action === 'upload' && r5a.plan.reason === 'newest-local', r5a);
+                      eq('엔진: 클라우드가 이 기기 기록으로 바뀜', cloud5.doc.state.months['2026-12'].txs.length, 2);
+                      ok('엔진: 로컬 승리 백업 = 덮어쓰기 전 클라우드 기록', merge5.length === 1 && merge5[0].plan.reason === 'newest-local' && merge5[0].doc.state.months['2026-12'].txs.length === 2, merge5);
+                      e5.stop();
+
+                      /* 3-2) 설정의 “기록 직접 비교” — 연결 없이 읽기만, 다르면 choose */
+                      var cloud7 = fakeCloud();
+                      cloud7.doc = CL.makeDoc(remoteState, { now: 5000, deviceId: 'PC' });
+                      var s7 = C.normalizeState({ months: { '2026-12': month('2026-12', [tx('09', 7000)]) } });
+                      var e7 = CL.createSyncEngine({
+                        transport: fakeTransport(cloud7), timers: fakeTimers(), deviceId: 'PHONE',
+                        getState: function () { return s7; },
+                        setState: function (next) { s7 = C.normalizeState(next); },
                         sample: function () { return C.sampleState(); },
+                        getLocalAt: function () { return 1000; },
                         now: function () { return 1000; }
                       });
-                      return e5.connect({}).then(function (r5a) {
-                        ok('엔진: 클라우드 선택 전에도 선택 요청', r5a.needsChoice === true, r5a);
-                        return e5.resolveChoice('cloud').then(function (r5b) {
-                          ok('엔진: 클라우드 데이터 불러오기', r5b.ok && s5.months['2026-12'].txs.length === 2, { r: r5b, n: s5.months['2026-12'].txs.length });
-                          eq('엔진: 불러온 뒤에는 올리지 않음', cloud5.writes, 0);
-                          e5.stop();
+                      return e7.compare().then(function (c7) {
+                        ok('엔진: 직접 비교는 다르면 choose', c7.ok && c7.plan.action === 'choose' && !!c7.remote.state, c7.plan);
+                        eq('엔진: 직접 비교 요약(이 기기·클라우드)', [c7.plan.local.txs, c7.plan.remote.txs], [1, 2]);
+                        eq('엔진: 직접 비교는 쓰지 않음', cloud7.writes, 0);
+                        cloud7.doc = CL.makeDoc(s7, { now: 6000, deviceId: 'PHONE' });
+                        return e7.compare().then(function (c7b) {
+                          ok('엔진: 직접 비교 — 같으면 same', c7b.ok && c7b.plan.action === 'same', c7b.plan);
+                          e7.stop();
 
                           /* 4) 수동으로 클라우드에서 가져오기 */
                           var cloud6 = fakeCloud();
