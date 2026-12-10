@@ -1365,7 +1365,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.6.0 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.6.1 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }
@@ -1464,6 +1464,8 @@
     var ledgerEl = document.getElementById('cloudLedger');
     var pinEl = document.getElementById('cloudPin');
     var ledger = ledgerEl && ledgerEl.value.trim() ? ledgerEl.value : (cs.ledgerId || 'soso-home');
+    var direct = CL.parseDocIdInput(ledger);       /* 문서 ID를 통째로 넣은 경우 비밀번호 없이 그대로 */
+    if (direct && direct.ok) return direct.docId;
     var pin = pinEl && pinEl.value ? pinEl.value : '';
     if (pin && pin.length >= CL.PIN_MIN) return CL.buildDocId(ledger, pin);
     if (cs.docId) return cs.docId;
@@ -1481,10 +1483,13 @@
   }
 
   function configMetaText() {
-    var cfg = state.settings.cloud.config;
-    if (!cfg) return '아직 firebaseConfig를 넣지 않았어요';
-    var key = cfg.apiKey ? ' · apiKey …' + String(cfg.apiKey).slice(-4) : '';
-    return '저장됨 · ' + (cfg.projectId || 'projectId 없음') + key;
+    var cs = state.settings.cloud;
+    if (!CL) return '';
+    var r = CL.resolveConfig(cs.config);
+    if (r.source === 'default') return '기본 내장됨 · soso-home (직접 입력 시 덮어씀)';
+    if (r.source === 'partial') return '저장된 설정이 불완전해요 · ' + r.missing.join(', ') + ' 값이 빠졌습니다';
+    var key = r.config.apiKey ? ' · apiKey …' + String(r.config.apiKey).slice(-4) : '';
+    return '직접 넣은 설정 사용 중 · ' + (r.config.projectId || 'projectId 없음') + key + ' (지우면 기본값으로 돌아감)';
   }
 
   function cloudStatusRowHTML() {
@@ -1520,15 +1525,17 @@
       '<details class="cloud-form"' + (connected ? '' : ' open') + '>' +
       '<summary>연결 설정' + (connected ? ' (공유 ID ' + esc(cs.ledgerId || '') + ')' : '') + '</summary>' +
       '<div class="form-grid">' +
-      '<div class="field full"><label for="cloudConfig">firebaseConfig 붙여넣기</label>' +
-      '<textarea id="cloudConfig" class="code" rows="4" spellcheck="false" autocapitalize="off" placeholder="const firebaseConfig = { apiKey: &quot;AIza…&quot;, projectId: &quot;soso-home&quot;, appId: &quot;1:…&quot; };  ← 이 블록을 통째로 붙여넣으세요"></textarea>' +
+      '<div class="field full"><label for="cloudConfig">firebaseConfig 붙여넣기 <span class="tiny muted">(선택)</span></label>' +
+      '<textarea id="cloudConfig" class="code" rows="4" spellcheck="false" autocapitalize="off" placeholder="필요 없으면 비워 두세요 — 기본 soso-home 설정으로 연결됩니다.\n(다른 Firebase 프로젝트를 쓸 때만 여기에 firebaseConfig를 통째로 붙여넣으세요)"></textarea>' +
       '<div class="tiny muted" id="cloudConfigMeta">' + esc(configMetaText()) + '</div>' +
       '<div class="inline-actions"><button type="button" class="btn sm" data-action="cloud-parse">설정 읽기</button>' +
       '<button type="button" class="btn sm ghost" data-action="cloud-clear-config">지우기</button></div></div>' +
       '<div class="field"><label for="cloudLedger">가계부 공유 ID</label>' +
-      '<input id="cloudLedger" type="text" value="' + esc(cs.ledgerId || 'soso-home') + '" placeholder="soso-home" autocapitalize="off" spellcheck="false"></div>' +
+      '<input id="cloudLedger" type="text" value="' + esc(cs.ledgerId || 'soso-home') + '" placeholder="soso-home" autocapitalize="off" spellcheck="false">' +
+      '<div class="tiny muted">문서 ID(예: soso-home~0123456789abcdef)를 통째로 넣으면 비밀번호 없이 바로 연결돼요.</div></div>' +
       '<div class="field"><label for="cloudPin">연결 비밀번호 (8자 이상)</label>' +
-      '<input id="cloudPin" type="password" value="" placeholder="PC·폰에 같은 값" autocomplete="new-password"></div>' +
+      '<input id="cloudPin" type="password" value="" placeholder="PC·폰에 같은 값" autocomplete="new-password">' +
+      '<div class="tiny muted">문서 ID를 직접 넣었을 때는 비워 두어도 됩니다.</div></div>' +
       '<div class="full inline-actions"><button type="button" class="btn sm ghost" data-action="cloud-gen-pin">비밀번호 자동 만들기</button>' +
       '<label class="check"><input type="checkbox" data-action="cloud-include-keys"' + (cs.includeKeys ? ' checked' : '') + '> Gemini API 키도 함께 동기화</label></div>' +
       '</div></details>';
@@ -1545,6 +1552,7 @@
       '<h3>☁️ 클라우드 동기화 <span class="tiny muted">· PC·폰 공유</span></h3>' +
       '<div id="cloudStatusRow">' + cloudStatusRowHTML() + '</div>' +
       '<p>같은 공유 ID·비밀번호를 넣은 기기끼리 기록이 새로고침 없이 맞춰집니다. 앱을 열면 양쪽 중 <b>더 최근에 저장된 기록</b>을 자동으로 적용하고, 덮어쓰기 직전 기록은 자동 백업해 둡니다. 연결하지 않아도 이 기기 저장은 그대로 동작해요.</p>' +
+      '<p class="tiny muted">firebaseConfig는 기본 <b>soso-home</b> 설정이 들어 있어 비워 두어도 됩니다. 다른 Firebase 프로젝트를 쓰려면 붙여넣어 덮어쓰세요(지우면 다시 기본값).</p>' +
       form + actions +
       '<details class="guide"><summary>Firebase 무료 DB 만드는 방법 (요약)</summary><ol>' + steps + '</ol>' +
       '<p class="tiny muted">무료(Spark) 요금제로 충분해요 — 하루 읽기 5만 회·쓰기 2만 회까지 무료이고, 가계부는 하루 수십 번만 씁니다.</p></details>' +
@@ -1602,8 +1610,8 @@
       var sec = document.getElementById('cloudSection');
       if (!sec) return;
       sec.scrollIntoView({ block: 'center' });
-      var cfg = document.getElementById('cloudConfig');
-      if (cfg && !state.settings.cloud.config) cfg.focus({ preventScroll: true });
+      var target = document.getElementById('cloudLedger') || document.getElementById('cloudConfig');
+      if (target) target.focus({ preventScroll: true });
     }, 60);
   }
 
@@ -1653,14 +1661,16 @@
     if (!v.ok) { toast(v.errors[0].message, 5200); return; }
 
     var docId = v.docId;
-    if (!form.pin && cs.docId) docId = cs.docId;      /* 비밀번호를 다시 넣지 않아도 기존 연결 유지 */
+    /* 비밀번호를 다시 넣지 않아도 기존 연결 유지 (문서 ID를 직접 넣었을 때는 그 값을 그대로 씀) */
+    if (!v.directDoc && !form.pin && cs.docId) docId = cs.docId;
     if (!docId) { toast('공유 ID를 확인해 주세요', 4000); return; }
     if (cs.docId && cs.docId !== docId &&
       !window.confirm('공유 ID나 비밀번호가 바뀌면 새 공유 공간에 연결됩니다. 기존 클라우드 기록은 지워지지 않아요. 계속할까요?')) return;
 
     state.settings.cloud = C.normalizeCloudSettings({
       enabled: true,
-      config: v.config,
+      /* 붙여넣어 저장한 설정만 보관 — 비우면 내장 기본(soso-home) 설정을 그대로 씁니다 */
+      config: v.configSource === 'saved' ? v.config : null,
       ledgerId: v.ledgerId || cs.ledgerId,
       docId: docId,
       pinHash: v.pinHash || cs.pinHash,
@@ -1678,14 +1688,16 @@
 
   function beginSync(cs) {
     if (!CL) return Promise.resolve({ ok: false, error: '동기화 모듈을 불러오지 못했어요' });
-    if (!cs || !cs.config || !cs.docId) return Promise.resolve({ ok: false, error: '연결 설정이 없습니다' });
+    if (!cs || !cs.docId) return Promise.resolve({ ok: false, error: '연결 설정이 없습니다' });
+    var rc = CL.resolveConfig(cs.config);
+    if (rc.missing.length) return Promise.resolve({ ok: false, error: 'firebaseConfig에 ' + rc.missing.join(', ') + ' 값이 빠졌어요. 다시 복사해 붙여넣어 주세요.' });
     stopSync();
     syncStatus = 'connecting';
     syncDetail = '';
     updateSyncBadge();
     refreshSyncUI();
 
-    var transport = CL.createFirebaseTransport(cs.config, cs.docId, { onError: handleSyncError });
+    var transport = CL.createFirebaseTransport(rc.config, cs.docId, { onError: handleSyncError });
     var gen = ++syncGen;
     var connectTimer = setTimeout(function () {
       if (gen !== syncGen || syncStatus !== 'connecting') return;
@@ -1868,7 +1880,7 @@
 
   function syncNow() {
     if (!syncEngine) {
-      if (state.settings.cloud.config && state.settings.cloud.docId) beginSync(state.settings.cloud);
+      if (state.settings.cloud.docId) beginSync(state.settings.cloud);
       else toast('먼저 클라우드에 연결해 주세요');
       return;
     }
@@ -1945,7 +1957,7 @@
     updateSyncBadge();
     if (!CL) return;
     var cs = state.settings.cloud;
-    if (cs.enabled && cs.config && cs.docId) {
+    if (cs.enabled && cs.docId) {
       beginSync(cs);   /* 모달 없이 더 최근 기록을 자동 적용하고, 결과는 토스트로 알립니다 */
     }
     /* 끊겼다가 돌아오면 한 번 더 시도합니다 */
@@ -2409,7 +2421,7 @@
         var cfgEl = document.getElementById('cloudConfig');
         if (cfgEl) cfgEl.value = '';
         refreshSyncUI();
-        toast('저장해 둔 firebaseConfig를 지웠습니다');
+        toast('저장해 둔 firebaseConfig를 지웠습니다 — 기본 내장 soso-home 설정을 씁니다');
         break;
       }
       case 'cloud-gen-pin': genPin(); break;

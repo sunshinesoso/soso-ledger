@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""소소 가계부 · “자동 최신 적용” 화면 테스트 (v1.6.0)
+"""소소 가계부 · “자동 최신 적용” 화면 테스트 (v1.6.1)
 
 가짜 Firestore transport를 페이지 안에 물려, 앱을 여는 순간
   - 모달 없이 더 최근 기록이 적용되는지
@@ -221,7 +221,7 @@ def main():
         page.click('[data-action="open-settings"]')
         page.wait_for_timeout(300)
         check('1) 설정에 자동 백업 시각 표시', '자동 백업:' in body_text(page) and '클라우드 최신 기록을 받기 전' in body_text(page))
-        check('1) 설정 버전 1.6.0', '버전 1.6.0' in body_text(page))
+        check('1) 설정 버전 1.6.1', '버전 1.6.1' in body_text(page))
         page.evaluate("document.getElementById('autoBackupInfo').scrollIntoView({block:'center'})")
         page.wait_for_timeout(200)
         shots.append(shot(page, 'soso-sync-auto-settings-backup.png'))

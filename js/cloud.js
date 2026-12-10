@@ -1,5 +1,5 @@
 /*!
- * soso-ledger · cloud.js (v1.3.0)
+ * soso-ledger · cloud.js (v1.4.0)
  * Firebase Firestore 실시간 동기화.
  *
  *  - 위쪽 절반: 설정 코드 파서·공유 문서 경로·보안 규칙·동기화 판단 같은 "순수 로직"
@@ -16,7 +16,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (root) {
   'use strict';
 
-  var VERSION = '1.3.0';
+  var VERSION = '1.4.0';
   var SCHEMA = 1;
   var SDK_VERSION = '11.6.0';
   var CDN = 'https://www.gstatic.com/firebasejs/' + SDK_VERSION;
@@ -29,10 +29,24 @@
   ];
   var REQUIRED_KEYS = ['apiKey', 'projectId', 'appId'];
 
+  /* soso-home 프로젝트의 기본 설정 — 우리 아이 플래너(work/kids-planner/js/store.js)와 같은 Firestore를 씁니다.
+     설정 화면에 아무것도 붙여넣지 않아도 이 값으로 연결되고, 붙여넣은 설정이 있으면 그 값이 우선합니다.
+     (Firebase 웹 설정은 공개 값입니다. 보안은 Firestore 규칙이 담당합니다.) */
+  var DEFAULT_FIREBASE_CONFIG = {
+    apiKey: 'AIzaSyBX61AuRoYzcxHoy_eL0488TA9p4e5qMe4',
+    authDomain: 'soso-home.firebaseapp.com',
+    projectId: 'soso-home',
+    storageBucket: 'soso-home.firebasestorage.app',
+    messagingSenderId: '856688327439',
+    appId: '1:856688327439:web:a05506d8c6e1c62f191c7a'
+  };
+
   var PIN_MIN = 8;          /* PIN을 경로 키로 쓸 때 최소 길이 */
   var HASH_ROUNDS = 1024;   /* 무작위 대입을 느리게 하는 반복 횟수 */
   var LEDGER_MIN = 3;
   var LEDGER_MAX = 32;
+  var DOC_KEY_MIN = 6;      /* 문서 ID를 직접 넣을 때 `~` 뒤 키의 최소·최대 길이 */
+  var DOC_KEY_MAX = 64;
 
   /* ================================================================ 작은 도구 */
   function isObj(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
@@ -171,6 +185,41 @@
     return REQUIRED_KEYS.filter(function (k) { return !c[k]; });
   }
 
+  function defaultFirebaseConfig() { return pickConfig(DEFAULT_FIREBASE_CONFIG); }
+
+  /**
+   * 실제로 쓸 firebaseConfig 를 고릅니다.
+   *   source 'saved'   : 붙여넣어 저장해 둔 설정 (기본값보다 우선)
+   *   source 'default' : 아무것도 없음 → 내장 기본 soso-home 설정
+   *   source 'partial' : 일부만 붙여넣음 → missing 에 빠진 키를 담아 안내
+   */
+  function resolveConfig(cfg) {
+    var c = pickConfig(cfg || {});
+    if (!Object.keys(c).length) return { config: defaultFirebaseConfig(), source: 'default', missing: [] };
+    var miss = missingConfigKeys(c);
+    if (miss.length) return { config: c, source: 'partial', missing: miss };
+    return { config: c, source: 'saved', missing: [] };
+  }
+
+  /**
+   * 가계부 공유 ID 칸에 문서 ID를 통째로(`soso-home~0123456789abcdef`) 넣은 경우를 읽습니다.
+   * `~` 가 없으면 null(기존처럼 공유 ID + 비밀번호 방식).
+   * → { ok:true, docId, ledgerId } | { ok:false, error } | null
+   */
+  function parseDocIdInput(raw) {
+    var s = str(raw).replace(/\s+/g, '');
+    if (s.indexOf('~') < 0) return null;
+    var at = s.indexOf('~');
+    var head = s.slice(0, at), key = s.slice(at + 1);
+    if (!head || !key) return { ok: false, error: '문서 ID는 “공유 ID~키” 모양이어야 해요. (예: soso-home~0123456789abcdef)' };
+    if (!/^[A-Za-z0-9_-]+$/.test(head)) return { ok: false, error: '문서 ID 앞부분(공유 ID)은 영문·숫자·-·_ 만 쓸 수 있어요.' };
+    if (!/^[A-Za-z0-9_-]+$/.test(key)) return { ok: false, error: '문서 ID 뒷부분(키)은 영문·숫자만 쓸 수 있어요.' };
+    var base = normalizeLedgerId(head);
+    if (base.length < LEDGER_MIN) return { ok: false, error: '문서 ID 앞부분(공유 ID)은 3자 이상이어야 해요. (예: soso-home)' };
+    if (key.length < DOC_KEY_MIN || key.length > DOC_KEY_MAX) return { ok: false, error: '문서 ID 뒷부분(키) 길이를 확인해 주세요. (6~64자)' };
+    return { ok: true, docId: s, ledgerId: base };
+  }
+
   /**
    * 붙여넣은 코드/JSON → { ok, config, missing, source, error }
    * error 는 사용자가 바로 읽을 수 있는 한국어 문장입니다.
@@ -275,33 +324,48 @@
 
   function docPath(docId) { return COLLECTION + '/' + docId; }
 
-  /* 연결 전 점검: 설정·공유 ID·비밀번호를 한 번에 봅니다. */
+  /* 연결 전 점검: 설정·공유 ID·비밀번호를 한 번에 봅니다.
+     - 설정이 비어 있으면 내장 기본(soso-home) 설정으로 통과합니다.
+     - 공유 ID 칸에 `soso-home~키` 처럼 문서 ID를 통째로 넣으면 비밀번호 없이 그 문서로 연결합니다. */
   function validateConnection(input) {
     var o = input || {};
     var errors = [];
-    var cfg = pickConfig(o.config || {});
-    var miss = missingConfigKeys(cfg);
-    if (miss.length) errors.push({ code: 'config', message: missingMessage(miss) });
+    var resolved = resolveConfig(o.config);
+    if (resolved.missing.length) errors.push({ code: 'config', message: missingMessage(resolved.missing) });
 
-    var base = normalizeLedgerId(o.ledgerId);
-    if (!base) {
-      errors.push({ code: 'ledger_id', message: '가계부 공유 ID를 영문·숫자 3~32자로 정해 주세요. (예: soso-home)' });
-    } else if (base.length < LEDGER_MIN) {
-      errors.push({ code: 'ledger_id', message: '공유 ID는 3자 이상이어야 해요. (예: soso-home)' });
-    }
-
-    var pin = str(o.pin);
-    if (pin && pin.length < PIN_MIN) {
-      errors.push({ code: 'pin_short', message: '연결 비밀번호는 8자 이상으로 정해 주세요. 폰에서 같은 값을 입력하면 같은 가계부에 연결됩니다.' });
+    var direct = parseDocIdInput(o.ledgerId);
+    var base = '', pin = '', docId = '', isDirect = false;
+    if (direct) {
+      if (!direct.ok) {
+        errors.push({ code: 'doc_id', message: direct.error });
+      } else {
+        base = direct.ledgerId;
+        docId = direct.docId;      /* 비밀번호 없이 입력한 문서 ID 그대로 */
+        isDirect = true;
+      }
+    } else {
+      base = normalizeLedgerId(o.ledgerId);
+      if (!base) {
+        errors.push({ code: 'ledger_id', message: '가계부 공유 ID를 영문·숫자 3~32자로 정해 주세요. (예: soso-home)' });
+      } else if (base.length < LEDGER_MIN) {
+        errors.push({ code: 'ledger_id', message: '공유 ID는 3자 이상이어야 해요. (예: soso-home)' });
+      }
+      pin = str(o.pin);
+      if (pin && pin.length < PIN_MIN) {
+        errors.push({ code: 'pin_short', message: '연결 비밀번호는 8자 이상으로 정해 주세요. 폰에서 같은 값을 입력하면 같은 가계부에 연결됩니다.' });
+      }
+      docId = base ? buildDocId(base, pin) : '';
     }
 
     return {
-      ok: errors.length === 0,
+      ok: errors.length === 0 && !!docId,
       errors: errors,
-      config: cfg,
+      config: resolved.config,
+      configSource: resolved.source,
       ledgerId: base,
-      pinHash: pin ? hashKey(pin, base).slice(0, 16) : '',
-      docId: errors.length ? '' : buildDocId(base, pin)
+      directDoc: isDirect,
+      pinHash: (pin && base) ? hashKey(pin, base).slice(0, 16) : '',
+      docId: errors.length ? '' : docId
     };
   }
 
@@ -330,7 +394,7 @@
       '왼쪽 “빌드 → Firestore Database” → 데이터베이스 만들기 → 위치 asia-northeast3(서울) → 프로덕션 모드',
       '프로젝트 설정(⚙) → 내 앱 → 웹(</>) 앱 등록 → “SDK 설정 및 구성”의 firebaseConfig 복사',
       '같은 화면의 Firestore “규칙” 탭에 아래 보안 규칙을 붙여넣고 게시',
-      '이 앱 설정 → 클라우드 동기화에 firebaseConfig와 공유 ID·비밀번호를 넣고 “연결”'
+      '이 앱 설정 → 클라우드 동기화에 공유 ID·비밀번호를 넣고 “연결” (firebaseConfig 칸은 비워 두어도 기본 내장 설정으로 연결됩니다)'
     ];
   }
 
@@ -806,6 +870,7 @@
 
   var API = {
     VERSION: VERSION,
+    DEFAULT_FIREBASE_CONFIG: DEFAULT_FIREBASE_CONFIG,
     SCHEMA: SCHEMA,
     SDK_VERSION: SDK_VERSION,
     CDN: CDN,
@@ -819,6 +884,9 @@
     /* 순수 로직 */
     parseFirebaseConfig: parseFirebaseConfig,
     missingConfigKeys: missingConfigKeys,
+    defaultFirebaseConfig: defaultFirebaseConfig,
+    resolveConfig: resolveConfig,
+    parseDocIdInput: parseDocIdInput,
     normalizeLedgerId: normalizeLedgerId,
     hashKey: hashKey,
     buildDocId: buildDocId,

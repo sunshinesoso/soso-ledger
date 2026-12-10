@@ -497,7 +497,7 @@
 
     /* ---------------------------------------------------- 클라우드: firebaseConfig 파서 */
     var CL = root.SosoCloud;
-    ok('클라우드: 모듈 로드', !!CL && CL.VERSION === '1.3.0', CL && CL.VERSION);
+    ok('클라우드: 모듈 로드', !!CL && CL.VERSION === '1.4.0', CL && CL.VERSION);
 
     var pasted = '// Firebase 콘솔에서 복사\nconst firebaseConfig = {\n  apiKey: "AIzaSyTESTKEY1234",\n  authDomain: "soso-home.firebaseapp.com",\n  projectId: "soso-home",\n  storageBucket: "soso-home.firebasestorage.app",\n  messagingSenderId: "1234567890",\n  appId: "1:1234567890:web:abcdef"\n};';
     var p1 = CL.parseFirebaseConfig(pasted);
@@ -538,8 +538,45 @@
     var v2 = CL.validateConnection({ config: p1.config, ledgerId: 'soso-home', pin: 'long-enough-pin' });
     ok('클라우드: 연결 점검 통과', v2.ok && v2.docId === CL.buildDocId('soso-home', 'long-enough-pin'), v2);
     var v3 = CL.validateConnection({ config: {}, ledgerId: 'ab', pin: '' });
-    ok('클라우드: 설정·ID 오류를 함께 안내', !v3.ok && v3.errors.length === 2, v3);
+    ok('클라우드: 설정이 비어 있어도 기본 내장 설정으로 보고 ID 오류만 안내', !v3.ok && v3.errors.length === 1 && v3.errors[0].code === 'ledger_id', v3);
     ok('클라우드: 연결 점검 시 설정값 정리', v2.ok && v2.config.projectId === 'soso-home', v2.config);
+
+    /* ------------------------------------------------ 클라우드: 기본 내장 firebaseConfig (v1.6.1) */
+    var def = CL.defaultFirebaseConfig();
+    ok('기본 설정: soso-home 프로젝트·앱', def.projectId === 'soso-home' && def.apiKey === 'AIzaSyBX61AuRoYzcxHoy_eL0488TA9p4e5qMe4'
+      && def.appId === '1:856688327439:web:a05506d8c6e1c62f191c7a' && def.messagingSenderId === '856688327439', def);
+    ok('기본 설정: 필수 키가 다 있음', CL.missingConfigKeys(def).length === 0, CL.missingConfigKeys(def));
+    eq('기본 설정: 설정이 없으면 default 를 쓴다고 알려 줌', CL.resolveConfig(null).source, 'default');
+    eq('기본 설정: 저장된 설정이 있으면 그 값이 우선', CL.resolveConfig(p1.config).config.apiKey, 'AIzaSyTESTKEY1234');
+    eq('기본 설정: 일부만 넣으면 default 로 넘기지 않고 빠진 키를 알려 줌', CL.resolveConfig({ apiKey: 'k' }).source, 'partial');
+    var vDef = CL.validateConnection({ config: {}, ledgerId: 'soso-home', pin: 'long-enough-pin' });
+    ok('기본 설정: config 없이 공유 ID+비밀번호로 연결 통과', vDef.ok && vDef.configSource === 'default'
+      && vDef.docId === CL.buildDocId('soso-home', 'long-enough-pin'), vDef);
+
+    /* ------------------------------------------------ 클라우드: 문서 ID 직접 입력(비밀번호 없이) */
+    var DOC = 'test-home~0123456789abcdef';        /* 테스트용 더미 값(실제 문서 해시 아님) */
+    var vDirect = CL.validateConnection({ config: {}, ledgerId: DOC, pin: '' });
+    ok('문서 ID: firebaseConfig 비우고 비밀번호 없이 연결 통과', vDirect.ok && vDirect.docId === DOC, vDirect);
+    eq('문서 ID: docId 는 입력한 전체 문자열', vDirect.docId, DOC);
+    eq('문서 ID: 표시용 공유 ID 는 ~ 앞부분', vDirect.ledgerId, 'test-home');
+    eq('문서 ID: config 는 기본 내장값', vDirect.configSource, 'default');
+    ok('문서 ID: directDoc 표시', vDirect.directDoc === true, vDirect.directDoc);
+    ok('문서 ID: 앞뒤·중간 공백은 제거', CL.validateConnection({ ledgerId: ' test-home ~ 0123456789abcdef ', pin: '' }).docId === DOC);
+    var vDirectPin = CL.validateConnection({ ledgerId: DOC, pin: 'ignored-pin-1234' });
+    ok('문서 ID: 비밀번호를 같이 넣어도 문서 ID 그대로(비밀번호로 다시 해시하지 않음)', vDirectPin.ok && vDirectPin.docId === DOC, vDirectPin.docId);
+    ok('문서 ID: 보안 규칙이 그 문서만 연다', CL.rulesText(vDirect.docId).indexOf("docId == '" + DOC + "'") >= 0, CL.rulesText(vDirect.docId));
+    ok('문서 ID: 잘못된 모양은 안내', !CL.validateConnection({ ledgerId: 'test-home~' }).ok
+      && CL.validateConnection({ ledgerId: 'test-home~' }).errors[0].code === 'doc_id');
+    ok('문서 ID: 짧은 키 거부', !CL.validateConnection({ ledgerId: 'test-home~abc' }).ok);
+    ok('문서 ID: ~ 가 없으면 기존 공유 ID 방식', CL.parseDocIdInput('soso-home') === null);
+    eq('문서 ID: 저장해도 docId·ledgerId 유지', (function () {
+      var c = C.normalizeCloudSettings({ enabled: true, config: null, ledgerId: vDirect.ledgerId, docId: vDirect.docId, pinHash: '' });
+      return [c.docId, c.ledgerId, c.config];
+    })(), [DOC, 'test-home', null]);
+    /* 기존 방식 회귀: 공유 ID + 8자 이상 비밀번호는 그대로 해시 경로 */
+    var vOld = CL.validateConnection({ config: def, ledgerId: 'soso-home', pin: 'my-long-pin' });
+    ok('회귀: 공유 ID+8자 비밀번호 연결 유지', vOld.ok && vOld.directDoc === false
+      && vOld.docId === CL.buildDocId('soso-home', 'my-long-pin') && vOld.docId.indexOf('~') > 0, vOld);
 
     var rules = CL.rulesText(v2.docId);
     ok('클라우드: 보안 규칙에 문서 경로 포함', rules.indexOf("docId == '" + v2.docId + "'") >= 0, rules);
