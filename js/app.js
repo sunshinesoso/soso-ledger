@@ -184,7 +184,7 @@
       : (C.QUICK_METHODS.indexOf(state.settings.defaultMethod) >= 0 ? state.settings.defaultMethod : C.QUICK_METHODS[0]);
     var cat = C.QUICK_CATEGORIES.some(function (q) { return q.label === s.quickCategory; })
       ? s.quickCategory : C.QUICK_CATEGORIES[0].label;
-    return { amount: 0, memo: '', category: cat, method: method };
+    return { amount: 0, memo: '', category: cat, method: method, inst: 1 };
   }
 
   /* ================================================================ 사진 선택 상태
@@ -407,7 +407,7 @@
     (m.txs || []).forEach(function (t) {
       rows.push({
         kind: 'tx', id: t.id, date: t.date, category: t.category, memo: t.memo || '',
-        method: t.method || '', amount: t.amount, type: t.type
+        method: t.method || '', amount: t.amount, type: t.type, inst: t.inst || null
       });
     });
     var f = ui.filter;
@@ -422,7 +422,7 @@
         if (f.cat === '고정지출' ? r.kind !== 'fixed' : r.category !== f.cat) return false;
       }
       if (q) {
-        var hay = [r.memo, r.method, r.category, r.group].join(' ').toLowerCase();
+        var hay = [r.memo, r.method, r.category, r.group, C.instLabel(r.inst)].join(' ').toLowerCase();
         if (hay.indexOf(q) < 0) return false;
       }
       return true;
@@ -443,10 +443,11 @@
         ? '<button type="button" class="btn ghost sm" data-action="edit-tx" data-id="' + esc(r.id) + '" aria-label="수정">✎</button>' +
           '<button type="button" class="btn ghost sm" data-action="del-tx" data-id="' + esc(r.id) + '" aria-label="삭제">×</button>'
         : '<button type="button" class="btn ghost sm" data-action="goto-fixed" aria-label="고정지출에서 수정">✎</button>';
+      var instBadge = r.inst ? '<span class="badge-inst">' + esc(C.instLabel(r.inst)) + '</span>' : '';
       return '<tr>' +
         '<td class="date-cell tiny muted">' + esc(dateLabel) + '</td>' +
         '<td>' + categoryChip(r.kind === 'fixed' && r.category !== '저축' ? '고정지출' : r.category) + '</td>' +
-        '<td class="memo-cell">' + esc(r.memo || '–') + (r.kind === 'fixed' ? '<span class="badge-fixed">' + esc(r.group) + '</span>' : '') + '</td>' +
+        '<td class="memo-cell">' + esc(r.memo || '–') + (r.kind === 'fixed' ? '<span class="badge-fixed">' + esc(r.group) + '</span>' : '') + instBadge + '</td>' +
         '<td class="tiny muted">' + esc(r.method || '–') + '</td>' +
         '<td class="num ' + (isIncome ? 'pos' : 'neg') + '">' + amt + '</td>' +
         '<td class="act-cell">' + actions + '</td>' +
@@ -810,6 +811,34 @@
     }).join('');
   }
 
+  /* 빠른 입력의 할부 칩 — 자주 쓰는 개월 수만 둡니다(그 밖은 전체 가계부의 지출 입력에서). */
+  var QUICK_INST_MONTHS = [1, 2, 3, 6, 12];
+
+  function quickInstHint() {
+    var q = ui.quick;
+    var months = C.instMonths(q.inst);
+    if (months < 2) return '';
+    var amount = C.num(q.amount);
+    if (amount <= 0) return '금액을 넣으면 달마다 얼마씩 담기는지 보여 드려요.';
+    var parts = C.instAmounts(amount, months);
+    var today = C.todayStr();
+    var bill = C.billingDayFor(state.settings.cardBillingDays, q.method);
+    var card = C.billingCardKey(q.method, state.settings.cardBillingDays);
+    var dates = C.instDates(today, months, bill);
+    var rule = bill
+      ? ('1회차 ' + mdShort(dates[0]) + ' · 2회차~ 매월 ' + bill + '일' + (card ? ' (' + card + ')' : ''))
+      : ('1회차 ' + mdShort(dates[0]) + ' · 2회차~ 매월 ' + Number(dates[1].slice(8, 10)) + '일');
+    return '<b>월 ' + C.won(parts[0]) + '원 × ' + months + '개월</b><span>' + esc(rule) + '</span>';
+  }
+
+  function refreshQuickInst() {
+    var box = document.getElementById('quickInstPreview');
+    if (!box) return;
+    var hint = quickInstHint();
+    box.hidden = !hint;
+    box.innerHTML = hint;
+  }
+
   function quickHTML() {
     var q = ui.quick;
     var info = quickTodayInfo();
@@ -831,10 +860,16 @@
       return '<button type="button" class="quick-add" data-action="quick-add" data-value="' + a.value + '">+' + esc(a.label) + '</button>';
     }).join('') + '<button type="button" class="quick-add clear" data-action="quick-clear">지우기</button>';
 
+    var instChips = QUICK_INST_MONTHS.map(function (n) {
+      var on = n === q.inst;
+      return '<button type="button" class="quick-chip inst' + (on ? ' on' : '') + '" data-action="quick-inst" data-value="' + n + '" aria-pressed="' + on + '">' +
+        (n === 1 ? '일시불' : n + '개월') + '</button>';
+    }).join('');
+
     var recent = info.recent.length ? info.recent.map(function (t) {
       return '<li class="quick-recent-row">' +
         '<span class="qr-cat">' + esc(t.category) + '</span>' +
-        '<span class="qr-memo">' + esc(t.memo || '–') + '</span>' +
+        '<span class="qr-memo">' + esc(t.memo || '–') + (t.inst ? ' <span class="badge-inst">' + esc(C.instLabel(t.inst)) + '</span>' : '') + '</span>' +
         '<span class="qr-amt">-' + C.won(t.amount) + '원</span>' +
         '<button type="button" class="gi-del" data-action="del-tx" data-id="' + esc(t.id) + '" aria-label="' + esc(t.memo || t.category) + ' 삭제">×</button>' +
         '</li>';
@@ -881,6 +916,12 @@
       '<div class="quick-chips" id="quickMethods">' + methodChips + '</div>' +
       '</div>' +
 
+      '<div class="quick-block">' +
+      '<div class="quick-label">할부</div>' +
+      '<div class="quick-chips" id="quickInst">' + instChips + '</div>' +
+      '<div class="quick-inst-hint" id="quickInstPreview"' + (q.inst > 1 ? '' : ' hidden') + '>' + quickInstHint() + '</div>' +
+      '</div>' +
+
       '<input id="quickMemo" class="quick-memo" type="text" enterkeyhint="done" autocomplete="off"' +
         ' placeholder="메모 (선택) 예: 김밥천국" value="' + esc(q.memo) + '" aria-label="메모">' +
 
@@ -901,6 +942,7 @@
     if (box) box.dataset.filled = ui.quick.amount ? '1' : '0';
     var save = document.querySelector('.quick-save');
     if (save) save.dataset.empty = ui.quick.amount ? '0' : '1';
+    refreshQuickInst();
   }
 
   function setQuickUrl(on) {
@@ -942,6 +984,26 @@
     }
     var today = C.todayStr();
     var ym = today.slice(0, 7);
+    var months = C.instMonths(q.inst);
+    if (months > 1) {
+      var preset = C.quickCategory(q.category);
+      var split = addExpenseSplit({
+        ym: ym, date: today, amount: amount, months: months,
+        category: preset ? preset.category : '기타',
+        memo: String(q.memo || '').trim() || (preset ? preset.memo : ''),
+        method: q.method, source: 'quick'
+      });
+      ui.ym = ym;
+      ui.year = Number(ym.slice(0, 4));
+      persist();
+      q.amount = 0;
+      q.memo = '';
+      q.inst = 1;
+      saveUI();
+      render();
+      toast(months + '개월 할부로 나눠 담았어요 (월 ' + C.won(split.parts[0]) + '원)', 3200);
+      return;
+    }
     var month = ensureMonth(ym);
     var res = C.addQuickExpense(month, {
       ym: ym, date: today, amount: amount,
@@ -981,6 +1043,76 @@
   }
 
   /* ---------------------------------------------------------------- 내역 입력 */
+  /* 할부 개월 수 선택지 — 1(일시불)은 기본값, 그 밖은 2~36개월 직접 입력 */
+  var INST_OPTIONS = C.INSTALLMENT_MONTHS.map(function (n) {
+    return '<option value="' + n + '">' + (n === 1 ? '일시불 (1개월)' : n + '개월') + '</option>';
+  }).join('') + '<option value="custom">직접 입력</option>';
+
+  /* 지금 모달에서 고른 할부 개월 수 (직접 입력 포함) */
+  function txInstMonths() {
+    var sel = document.getElementById('txInst');
+    if (!sel) return 1;
+    if (sel.value === 'custom') {
+      var inp = document.getElementById('txInstCustom');
+      return C.instMonths(inp ? inp.value : 2);
+    }
+    return C.instMonths(sel.value);
+  }
+
+  /* '2026-12-10' → '12.10' */
+  function mdShort(date) {
+    var s = String(date || '');
+    return s.length >= 10 ? (s.slice(5, 7) + '.' + s.slice(8, 10)) : s;
+  }
+
+  /* 금액·날짜·개월 수가 바뀔 때마다 분할 내역 미리보기를 다시 그립니다.
+     1회차는 결제한 날, 2회차부터는 결제수단(카드)에 설정된 청구일로 담기는 것을 그대로 보여 줍니다. */
+  function updateInstPreview() {
+    var sel = document.getElementById('txInst');
+    var box = document.getElementById('txInstPreview');
+    if (!sel || !box) return;
+    var custom = document.getElementById('txInstCustom');
+    var unit = document.querySelector('.inst-custom-unit');
+    if (custom) {
+      custom.hidden = sel.value !== 'custom';
+      if (unit) unit.hidden = sel.value !== 'custom';
+      if (sel.value === 'custom' && !custom.value) custom.value = 3;
+    }
+    var field = document.getElementById('txInstField');
+    if (field && field.hidden) { box.hidden = true; box.innerHTML = ''; return; }
+    var months = txInstMonths();
+    var dateEl = document.getElementById('txDate');
+    var amtEl = document.getElementById('txAmount');
+    var methodEl = document.getElementById('txMethod');
+    var date = (dateEl && dateEl.value) || C.todayStr();
+    var amount = C.num(amtEl ? amtEl.value : '');
+    var method = methodEl ? methodEl.value.trim() : '';
+    if (months < 2 || amount <= 0) {
+      box.hidden = true;
+      box.innerHTML = '';
+      return;
+    }
+    var parts = C.instAmounts(amount, months);
+    var even = parts.every(function (p) { return p === parts[0]; });
+    var total = parts.reduce(function (s, p) { return s + p; }, 0);
+    var bill = C.billingDayFor(state.settings.cardBillingDays, method);
+    var card = C.billingCardKey(method, state.settings.cardBillingDays);
+    var dates = C.instDates(date, months, bill);
+    var rule = bill
+      ? ('1회차 ' + mdShort(dates[0]) + ' · 2회차~ 매월 ' + bill + '일' + (card ? ' (' + card + ' 청구일)' : ''))
+      : ('1회차 ' + mdShort(dates[0]) + ' · 2회차~ 매월 ' + Number(dates[1].slice(8, 10)) + '일 (결제일과 같은 날)');
+    var hint = bill
+      ? '저장하면 ' + months + '개 달에 자동으로 나눠 담겨요.'
+      : '⚙ 설정 → 💳 카드별 청구일을 넣으면 그 날짜로 담겨요.';
+    box.hidden = false;
+    box.innerHTML =
+      '<div class="ip-main">월 ' + C.won(parts[0]) + '원 × ' + months + '개월' +
+        (even ? '' : ' <span class="ip-tail">(첫 달에 ' + C.won(parts[0] - parts[1]) + '원 더)</span>') + '</div>' +
+      '<div class="ip-dates">' + esc(rule) + '</div>' +
+      '<div class="ip-sub">' + dates[1] + ' ~ ' + dates[dates.length - 1] + ' · 총 ' + C.won(total) + '원</div>' +
+      '<div class="ip-sub ip-hint">' + esc(hint) + '</div>';
+  }
+
   function openTxModal(opts) {
     var o = opts || {};
     var m = ensureMonth(ui.ym);
@@ -989,6 +1121,26 @@
     var type = tx ? tx.type : (o.type || 'expense');
     var date = tx ? tx.date : (o.date || C.todayStr());
     var cats = type === 'income' ? C.INCOME_CATEGORIES : C.EXPENSE_CATEGORIES;
+    /* 할부 칸 — 새 지출을 넣을 때만 고를 수 있습니다.
+       이미 할부로 나눠 담은 내역을 고칠 때는 회차 안내만 보여 줍니다. */
+    var instField = '';
+    if (!isEdit) {
+      instField =
+        '<div class="field full" id="txInstField"' + (type === 'income' ? ' hidden' : '') + '>' +
+        '<label for="txInst">할부</label>' +
+        '<div class="inst-row">' +
+        '<select id="txInst" data-action="tx-inst">' + INST_OPTIONS + '</select>' +
+        '<input id="txInstCustom" class="inst-custom" type="number" min="2" max="36" inputmode="numeric"' +
+        ' data-action="tx-inst-custom" value="3" aria-label="할부 개월 수(2~36)" hidden>' +
+        '<span class="inst-custom-unit" hidden>개월</span>' +
+        '</div></div>' +
+        '<div class="inst-preview full" id="txInstPreview" hidden></div>';
+    } else if (tx.inst) {
+      instField = '<div class="field full"><label>할부</label><div class="inst-edit-note">' +
+        '<span class="badge-inst">' + esc(C.instLabel(tx.inst)) + '</span>' +
+        '총 ' + C.won(tx.inst.total) + '원을 ' + tx.inst.of + '개월로 나눈 ' + tx.inst.n + '회차예요 (금액·내용만 수정)' +
+        '</div></div>';
+    }
     var body =
       '<div class="form-grid">' +
       '<div class="field full"><label>구분</label><div class="seg">' +
@@ -1004,6 +1156,7 @@
       '<div class="field full"><label for="txMemo">내용</label><input id="txMemo" type="text" value="' + esc(tx ? tx.memo : (o.memo || '')) + '" placeholder="예: 하나로마트 장보기"></div>' +
       '<div class="field"><label for="txAmount">금액</label><input id="txAmount" type="text" inputmode="numeric" value="' + (tx ? C.won(tx.amount) : (o.amount || '')) + '" placeholder="0"></div>' +
       '<div class="field"><label for="txMethod">결제수단</label><input id="txMethod" type="text" value="' + esc(tx ? tx.method : (o.method || state.settings.defaultMethod || '')) + '" placeholder="국민카드·현금 등"></div>' +
+      instField +
       '</div>';
     var footer = (isEdit ? '<button type="button" class="btn danger" data-action="tx-delete" data-id="' + esc(tx.id) + '">삭제</button>' : '') +
       '<button type="button" class="btn" data-action="close-modal">취소</button>' +
@@ -1012,7 +1165,40 @@
     setTimeout(function () {
       var el = document.getElementById('txAmount');
       if (el) el.focus();
+      updateInstPreview();
     }, 60);
+  }
+
+  /* 할부면 1회차는 결제한 날, 2회차부터는 카드 청구일에 나눠 담고, 아니면 한 건만 담습니다.
+     원 단위 자투리는 첫 달에 더해 합계가 결제 금액과 같아집니다. */
+  function addExpenseSplit(opts) {
+    var months = Math.max(1, C.instMonths(opts.months));
+    var amount = Math.abs(C.num(opts.amount));
+    var base = String(opts.date || C.todayStr()).slice(0, 10);
+    var baseYm = C.isYM(opts.ym) ? opts.ym : base.slice(0, 7);
+    var parts = C.instAmounts(amount, months);
+    var gid = months > 1 ? C.uid('inst') : '';
+    var bill = C.billingDayFor(state.settings.cardBillingDays, opts.method);
+    var dates = C.instDates(base, months, bill);
+    var made = [];
+    parts.forEach(function (a, i) {
+      var ym = C.isYM(dates[i].slice(0, 7)) ? dates[i].slice(0, 7) : C.addMonths(baseYm, i);
+      var mm = ensureMonth(ym);
+      var tx = {
+        id: C.uid('tx'),
+        date: dates[i],
+        type: 'expense',
+        category: opts.category,
+        memo: opts.memo || '',
+        amount: a,
+        method: opts.method || '',
+        source: opts.source || 'manual'
+      };
+      if (months > 1) tx.inst = { id: gid, n: i + 1, of: months, total: amount };
+      mm.txs.push(tx);
+      made.push(tx);
+    });
+    return { months: months, parts: parts, txs: made, baseYm: baseYm, dates: dates, billingDay: bill };
   }
 
   function saveTx(id) {
@@ -1025,18 +1211,26 @@
     var method = document.getElementById('txMethod').value.trim();
     if (amount <= 0) { toast('금액을 입력해 주세요'); return; }
     var m = ensureMonth(date.slice(0, 7));
+    var months = (id || type === 'income') ? 1 : txInstMonths();
     if (id) {
       m.txs = m.txs.map(function (t) {
         return t.id === id ? Object.assign({}, t, { date: date, type: type, category: category, memo: memo, amount: amount, method: method }) : t;
       });
+    } else if (months > 1) {
+      var split = addExpenseSplit({ ym: date.slice(0, 7), date: date, category: category, memo: memo, amount: amount, method: method, months: months });
     } else {
       m.txs.push({ id: C.uid('tx'), date: date, type: type, category: category, memo: memo, amount: amount, method: method, source: 'manual' });
     }
     ui.ym = date.slice(0, 7);
-    setMonth(m);
+    setMonth(ensureMonth(ui.ym));
     closeModal();
     render();
-    toast(id ? '내역을 수정했습니다' : '내역을 저장했습니다');
+    if (id) toast('내역을 수정했습니다');
+    else if (months > 1) {
+      var first = C.instAmounts(amount, months)[0];
+      toast(months + '개월 할부로 나눠 담았어요 (월 ' + C.won(first) + '원' +
+        (split.billingDay ? ' · 2회차부터 매월 ' + split.billingDay + '일' : '') + ')', 3000);
+    } else toast('내역을 저장했습니다');
   }
 
   /* ---------------------------------------------------------------- 영수증 AI */
@@ -1560,6 +1754,58 @@
     if (lockOn()) showLock('unlock');
   }
 
+  /* 설정 안의 ‘카드별 청구일’ — 할부 2회차부터 이 날짜로 담깁니다.
+     기본 4개 카드는 고정이고, ‘❯ 카드 추가’로 넣은 카드는 ✕로 지울 수 있습니다. */
+  function billingSectionInner() {
+    var days = C.normalizeCardBillingDays(state.settings.cardBillingDays);
+    var rows = C.billingCardNames(state.settings.cardBillingDays).map(function (name) {
+      var cur = days[name];
+      var fixed = C.isDefaultBillingCard(name);
+      var opts = '<option value=""' + (cur ? '' : ' selected') + '>미설정 (결제일)</option>';
+      for (var d = 1; d <= 31; d++) {
+        opts += '<option value="' + d + '"' + (cur === d ? ' selected' : '') + '>매월 ' + d + '일</option>';
+      }
+      return '<div class="billing-row' + (fixed ? '' : ' added') + '">' +
+        '<span class="billing-card" title="' + esc(name) + '">' + esc(name) + '</span>' +
+        '<select data-action="set-billing-day" data-card="' + esc(name) + '" aria-label="' + esc(name) + ' 청구일">' + opts + '</select>' +
+        '<span class="billing-state' + (cur ? ' on' : '') + '">' + (cur ? '적용 중' : '미설정') + '</span>' +
+        (fixed
+          ? '<span class="billing-del-slot" aria-hidden="true"></span>'
+          : '<button type="button" class="billing-del" data-action="remove-billing-card" data-card="' + esc(name) +
+            '" aria-label="' + esc(name) + ' 지우기" title="' + esc(name) + ' 지우기">✕</button>') +
+        '</div>';
+    }).join('');
+
+    var dayOpts = '<option value="">청구일</option>';
+    for (var dd = 1; dd <= 31; dd++) dayOpts += '<option value="' + dd + '">' + dd + '일</option>';
+
+    return '<h3>💳 카드별 청구일</h3>' +
+      '<p>할부로 담을 때 <b>1회차는 결제한 날</b>, <b>2회차부터는 그 카드의 청구일</b>로 들어갑니다. 비워 두면 결제일과 같은 날로 담겨요.</p>' +
+      '<div class="billing-grid">' + rows + '</div>' +
+      '<div class="billing-add">' +
+      '<input id="newBillingName" type="text" maxlength="' + C.CARD_NAME_MAX + '" data-action="new-billing-name" ' +
+      'placeholder="카드 이름 (예: 삼성카드)" aria-label="추가할 카드 이름" autocomplete="off">' +
+      '<select id="newBillingDay" data-action="new-billing-day" aria-label="추가할 카드의 청구일">' + dayOpts + '</select>' +
+      '<button type="button" class="btn" data-action="add-billing-card">＋ 추가</button>' +
+      '</div>' +
+      '<p class="tiny muted">카드가 더 있으면 이름과 청구일을 넣고 <b>추가</b>를 누르세요. 넣은 카드는 ✕로 지울 수 있고, 기본 4개는 그대로 둡니다.</p>' +
+      '<p class="tiny muted">예: 국민카드 14일 · 12월 10일 결제한 3개월 할부 → 12.10 / 01.14 / 02.14</p>';
+  }
+
+  function billingSectionHTML() {
+    return '<div class="settings-section" id="billingSection">' + billingSectionInner() + '</div>';
+  }
+
+  /* 카드를 추가·삭제한 뒤 카드별 청구일 칸만 다시 그립니다(설정 모달은 그대로, 스크롤도 유지). */
+  function paintBillingSection() {
+    var sec = document.getElementById('billingSection');
+    if (!sec) return;
+    var modal = sec.closest('.modal');
+    var top = modal ? modal.scrollTop : 0;
+    sec.innerHTML = billingSectionInner();
+    if (modal) modal.scrollTop = top;
+  }
+
   /* ---------------------------------------------------------------- 설정 */
   function openSettings() {
     var s = state.settings;
@@ -1577,6 +1823,7 @@
       '</div>' +
       '<p>새 달을 열면 이전 달 월급을 그대로 가져옵니다.</p></div>' +
 
+      billingSectionHTML() +
       lockSectionHTML() +
       cloudSectionHTML() +
       '<div class="settings-section"><h3>영수증 AI</h3>' +
@@ -1608,7 +1855,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.6.5 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.6.6 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }
@@ -2298,6 +2545,11 @@
     document.addEventListener('keydown', function (e) {
       if (lockView.mode) { handleLockKey(e); return; }
       if (e.key === 'Escape' && document.getElementById('modalRoot').innerHTML) closeModal();
+      if (e.key === 'Enter' && e.target && e.target.id === 'newBillingName') {
+        e.preventDefault();
+        var addBtn = document.querySelector('[data-action="add-billing-card"]');
+        if (addBtn) addBtn.click();
+      }
       if (e.key === 'Enter' && ui.mode === 'quick') {
         var t = e.target;
         if (t && (t.id === 'quickAmount' || t.id === 'quickMemo')) {
@@ -2398,6 +2650,38 @@
       case 'open-settings': openSettings(); break;
       case 'close-modal': closeModal(); break;
 
+      /* 카드별 청구일 — 카드 추가·삭제 */
+      case 'add-billing-card': {
+        var nameEl = document.getElementById('newBillingName');
+        var dayEl = document.getElementById('newBillingDay');
+        var added = C.addCardBillingDay(state.settings.cardBillingDays,
+          nameEl ? nameEl.value : '', dayEl ? dayEl.value : '');
+        if (!added.ok) {
+          toast(added.reason === 'empty' ? '카드 이름을 입력해 주세요'
+            : added.reason === 'long' ? '카드 이름은 ' + C.CARD_NAME_MAX + '자까지 넣을 수 있어요'
+            : added.reason === 'dup' ? '이미 목록에 있는 카드예요 — 아래 목록에서 청구일을 바꿔 주세요'
+            : '청구일(1~31일)을 고른 뒤 추가해 주세요');
+          if (nameEl) nameEl.focus();
+          break;
+        }
+        state.settings.cardBillingDays = added.days;
+        persist();
+        paintBillingSection();
+        toast(added.card + ' 청구일을 매월 ' + added.days[added.card] + '일로 추가했습니다');
+        var nameAgain = document.getElementById('newBillingName');
+        if (nameAgain) nameAgain.focus();
+        break;
+      }
+      case 'remove-billing-card': {
+        var removed = C.removeCardBillingDay(state.settings.cardBillingDays, el.getAttribute('data-card'));
+        if (!removed.ok) break;
+        state.settings.cardBillingDays = removed.days;
+        persist();
+        paintBillingSection();
+        toast(removed.card + '를 목록에서 지웠습니다');
+        break;
+      }
+
       /* 앱 잠금 */
       case 'lock-key': lockPress(el.getAttribute('data-key')); break;
       case 'lock-del': lockDelete(); break;
@@ -2449,7 +2733,18 @@
           b.setAttribute('aria-pressed', String(on));
           b.classList.toggle('on', on);
         });
+        if (field === 'method') refreshQuickInst();
         saveUI();
+        break;
+      }
+      case 'quick-inst': {
+        ui.quick.inst = C.instMonths(el.getAttribute('data-value'));
+        Array.prototype.forEach.call(el.parentElement.children, function (b) {
+          var on = b === el;
+          b.setAttribute('aria-pressed', String(on));
+          b.classList.toggle('on', on);
+        });
+        refreshQuickInst();
         break;
       }
 
@@ -2492,6 +2787,10 @@
         var sel = document.getElementById('txCat');
         var cats = type === 'income' ? C.INCOME_CATEGORIES : C.EXPENSE_CATEGORIES;
         sel.innerHTML = cats.map(function (c) { return '<option value="' + esc(c) + '">' + esc(c) + '</option>'; }).join('');
+        /* 수입에는 할부가 없으니 칸을 접습니다 */
+        var instF = document.getElementById('txInstField');
+        if (instF) instF.hidden = type !== 'expense';
+        updateInstPreview();
         break;
       }
 
@@ -2746,11 +3045,14 @@
     if (!action) {
       if (['receiptFile', 'receiptCamera', 'quickReceiptFile', 'quickReceiptCamera'].indexOf(el.id) >= 0) { onReceiptFile(el); return; }
       if (el.id === 'importFile') { onImportFile(el); return; }
+      if (el.id === 'txDate') { updateInstPreview(); return; }
+      if (el.id === 'txMethod') { updateInstPreview(); return; }
       return;
     }
     switch (action) {
       case 'filter-type': ui.filter.type = el.value; render(); break;
       case 'filter-cat': ui.filter.cat = el.value; render(); break;
+      case 'tx-inst': updateInstPreview(); break;
 
       case 'fixed-expected':
       case 'fixed-actual': {
@@ -2796,6 +3098,20 @@
       /* 설정 값 */
       case 'set-salary': state.settings.defaultSalary = C.num(el.value); el.value = state.settings.defaultSalary ? C.won(state.settings.defaultSalary) : ''; persist(); break;
       case 'set-method': state.settings.defaultMethod = el.value.trim(); persist(); break;
+      case 'set-billing-day': {
+        var card = el.getAttribute('data-card');
+        state.settings.cardBillingDays = C.normalizeCardBillingDays(state.settings.cardBillingDays);
+        state.settings.cardBillingDays[card] = el.value ? C.num(el.value) : null;
+        persist();
+        var day = state.settings.cardBillingDays[card];
+        var badge = el.parentElement.querySelector('.billing-state');
+        if (badge) {
+          badge.textContent = day ? '적용 중' : '미설정';
+          badge.classList.toggle('on', !!day);
+        }
+        toast(day ? card + ' 청구일을 매월 ' + day + '일로 저장했습니다' : card + ' 청구일을 지웠습니다 (결제일과 같은 날)');
+        break;
+      }
       case 'set-gemini-key': state.settings.geminiKey = el.value.trim(); persist(); toast('Gemini 키를 저장했습니다'); break;
       case 'set-gemini-model': state.settings.geminiModel = C.normalizeGeminiModel(el.value); el.value = state.settings.geminiModel; persist(); break;
       case 'set-ollama-url': state.settings.ollamaUrl = el.value.trim() || 'http://localhost:11434'; persist(); break;
@@ -2808,6 +3124,12 @@
   function onInput(e) {
     var el = e.target;
     var action = el.getAttribute('data-action');
+    if (el.id === 'txAmount' || el.id === 'txInstCustom') {
+      updateInstPreview();
+      return;
+    }
+    /* 결제수단을 고치면 그 카드의 청구일이 바로 미리보기에 반영됩니다 */
+    if (el.id === 'txMethod') { updateInstPreview(); return; }
     if (el.id === 'quickAmount') {
       var digits = String(el.value).replace(/[^\d]/g, '').slice(0, 12);
       var v = C.num(digits);
@@ -2818,6 +3140,7 @@
       if (box) box.dataset.filled = v ? '1' : '0';
       var save = document.querySelector('.quick-save');
       if (save) save.dataset.empty = v ? '0' : '1';
+      refreshQuickInst();
       return;
     }
     if (el.id === 'quickMemo') {

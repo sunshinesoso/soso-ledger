@@ -271,6 +271,97 @@
     eq('빠른 입력: 합계에 반영', C.monthSummary(qRes.month).variableExpense, 13500);
     eq('빠른 입력: 원본 월은 그대로', qMonth.txs.length, 1);
 
+    /* ---------------------------------------------------- 할부 분할 */
+    eq('할부: 선택지 1·2·3·4·5·6·10·12개월', C.INSTALLMENT_MONTHS, [1, 2, 3, 4, 5, 6, 10, 12]);
+    eq('할부: 정확히 나뉘면 같은 금액', C.instAmounts(300000, 3), [100000, 100000, 100000]);
+    eq('할부: 자투리는 첫 달에', C.instAmounts(100000, 3), [33334, 33333, 33333]);
+    eq('할부: 자투리 합계 = 총액', C.instAmounts(100000, 3).reduce(function (s, v) { return s + v; }, 0), 100000);
+    eq('할부: 1개월은 한 건', C.instAmounts(300000, 1), [300000]);
+    eq('할부: 개월 수 상한 36', C.instMonths(99), 36);
+    eq('할부: 개월 수 하한 1', C.instMonths(0), 1);
+    eq('할부: 문자열 개월 수', C.instMonths('6'), 6);
+    eq('할부: 배지 문구', C.instLabel({ n: 2, of: 3 }), '할부 2/3');
+    eq('할부: 일반 내역은 배지 없음', C.instLabel(null), '');
+    var instMonth = C.normalizeMonth('2026-12', {
+      txs: [{ date: '2026-12-10', amount: 100000, memo: '노트북', category: '여가',
+              inst: { id: 'g1', n: 2, of: 3, total: 300000 } }]
+    });
+    eq('할부: 저장·불러오기 뒤에도 회차 유지', instMonth.txs[0].inst, { id: 'g1', n: 2, of: 3, total: 300000 });
+    eq('할부: 회차 범위를 넘으면 마지막 회차로', C.normalizeMonth('2026-12', {
+      txs: [{ date: '2026-12-10', amount: 1, inst: { n: 9, of: 3 } }]
+    }).txs[0].inst.n, 3);
+    eq('할부: 일반 내역에는 inst 키를 만들지 않음',
+      Object.prototype.hasOwnProperty.call(C.normalizeMonth('2026-12', { txs: [{ date: '2026-12-10', amount: 1 }] }).txs[0], 'inst'), false);
+
+    /* ---------------------------------------------------- 카드별 청구일 */
+    eq('청구일: 카드 4개 키를 늘 둔다', Object.keys(C.normalizeCardBillingDays(null)), ['국민카드', '현대카드', '롯데카드', '신한카드']);
+    eq('청구일: 미설정은 null', C.normalizeCardBillingDays(null), { '국민카드': null, '현대카드': null, '롯데카드': null, '신한카드': null });
+    eq('청구일: 1~31만 저장', C.normalizeCardBillingDays({ '국민카드': 14, '현대카드': 0, '롯데카드': 32, '신한카드': '25' }),
+      { '국민카드': 14, '현대카드': null, '롯데카드': null, '신한카드': 25 });
+    eq('청구일: 기본 설정도 4개 키', Object.keys(C.defaultSettings().cardBillingDays), ['국민카드', '현대카드', '롯데카드', '신한카드']);
+    eq('청구일: 저장·불러오기 뒤에도 유지',
+      C.normalizeState({ settings: { cardBillingDays: { '국민카드': 14 } } }).settings.cardBillingDays,
+      { '국민카드': 14, '현대카드': null, '롯데카드': null, '신한카드': null });
+    eq('청구일: 카드 이름으로 결제수단 찾기', [C.billingCardKey('국민카드'), C.billingCardKey('KB국민체크')], ['국민카드', '국민카드']);
+    eq('청구일: 카드가 아닌 결제수단', [C.billingCardKey('현금'), C.billingCardKey('카카오페이'), C.billingCardKey('')], ['', '', '']);
+    eq('청구일: 결제수단에 맞는 청구일',
+      [C.billingDayFor({ '국민카드': 14, '현대카드': 25 }, '국민카드'), C.billingDayFor({ '국민카드': 14 }, 'KB국민체크'),
+       C.billingDayFor({ '국민카드': 14 }, '현대카드'), C.billingDayFor({ '국민카드': 14 }, '현금')],
+      [14, 14, 0, 0]);
+    eq('청구일: 1회차는 결제일, 2회차~ 매월 청구일',
+      C.instDates('2026-12-10', 3, 14), ['2026-12-10', '2027-01-14', '2027-02-14']);
+    eq('청구일: 미설정이면 결제일과 같은 날',
+      C.instDates('2026-12-10', 3, 0), ['2026-12-10', '2027-01-10', '2027-02-10']);
+    eq('청구일: 그 달에 없는 날은 말일로',
+      [C.instDates('2026-12-10', 2, 31)[1], C.instDates('2026-12-10', 4, 31)[2]], ['2027-01-31', '2027-02-28']);
+    eq('청구일: 결제일이 31일이고 2월이면 말일',
+      C.instDates('2026-12-31', 3, 0), ['2026-12-31', '2027-01-31', '2027-02-28']);
+    eq('청구일: 1개월은 결제일 한 건', C.instDates('2026-12-10', 1, 14), ['2026-12-10']);
+
+    /* ------------------------------------ 카드 추가·삭제 (v1.6.6) */
+    eq('카드 추가: 기본 4개 뒤에 추가 카드가 이름 순서대로',
+      Object.keys(C.normalizeCardBillingDays({ '삼성카드': 20 })),
+      ['국민카드', '현대카드', '롯데카드', '신한카드', '삼성카드']);
+    eq('카드 추가: 띄어쓰기를 없앤 이름으로 저장',
+      C.normalizeCardBillingDays({ '삼성 카드': 20 })['삼성카드'], 20);
+    eq('카드 추가: 값은 1~31 또는 null',
+      C.normalizeCardBillingDays({ '삼성카드': 20, '우리카드': 0, '하나카드': 32 }),
+      { '국민카드': null, '현대카드': null, '롯데카드': null, '신한카드': null,
+        '삼성카드': 20, '우리카드': null, '하나카드': null });
+    eq('카드 추가: 빈 이름은 넣지 않음', C.addCardBillingDay(null, '   ', 20).reason, 'empty');
+    eq('카드 추가: 이미 있는 기본 카드는 중복', C.addCardBillingDay({ '국민카드': 14 }, '국민카드', 20).reason, 'dup');
+    eq('카드 추가: 이미 추가한 카드도 중복', C.addCardBillingDay({ '삼성카드': 20 }, '삼성카드', 25).reason, 'dup');
+    eq('카드 추가: 띄어쓰기가 다르면 같은 카드로 중복 처리',
+      C.addCardBillingDay({ '삼성카드': 20 }, '삼성 카드', 25).reason, 'dup');
+    eq('카드 추가: 12자를 넘는 이름은 거절', C.addCardBillingDay(null, '아주아주긴카드이름입니다요', 20).reason, 'long');
+    eq('카드 추가: 청구일을 고르지 않으면 거절', C.addCardBillingDay(null, '삼성카드', '').reason, 'day');
+    var added = C.addCardBillingDay({ '국민카드': 14 }, ' 삼성카드 ', 20);
+    eq('카드 추가: 넣으면 ok와 함께 이름·청구일 저장', [added.ok, added.card, added.days['삼성카드'], added.days['국민카드']],
+      [true, '삼성카드', 20, 14]);
+    eq('카드 삭제: 추가한 카드는 지워짐',
+      Object.keys(C.removeCardBillingDay({ '삼성카드': 20 }, '삼성카드').days),
+      ['국민카드', '현대카드', '롯데카드', '신한카드']);
+    eq('카드 삭제: 기본 4개는 지우지 않음',
+      [C.removeCardBillingDay({ '국민카드': 14 }, '국민카드').ok,
+       C.removeCardBillingDay({ '국민카드': 14 }, '국민카드').days['국민카드']], [false, 14]);
+    eq('카드 삭제: 없는 카드는 missing', C.removeCardBillingDay(null, '없는카드').reason, 'missing');
+    eq('카드 목록: 기본 4개는 늘 들어간다', C.billingCardNames(null),
+      ['국민카드', '현대카드', '롯데카드', '신한카드']);
+    var withExtra = { '국민카드': 14, '삼성카드': 20, '우리카드': 5 };
+    eq('카드 이름 찾기: 추가한 카드도 청구일 적용', C.billingDayFor(withExtra, '삼성카드'), 20);
+    eq('카드 이름 찾기: 추가한 카드 이름이 들어간 결제수단도 찾음',
+      [C.billingCardKey('삼성카드 체크', withExtra), C.billingDayFor(withExtra, '우리카드(신용)')], ['삼성카드', 5]);
+    eq('카드 이름 찾기: 브랜드만 적은 결제수단도 찾음',
+      [C.billingCardKey('삼성', withExtra), C.billingCardKey('KB국민체크', withExtra)], ['삼성카드', '국민카드']);
+    eq('카드 이름 찾기: 이름이 긴 카드부터 맞춤',
+      C.billingCardKey('삼성체크카드', { '삼성카드': 20, '삼성체크카드': 7 }), '삼성체크카드');
+    eq('카드 추가: 3개월 할부 2회차부터 20일',
+      C.instDates('2026-12-10', 3, C.billingDayFor(withExtra, '삼성카드')),
+      ['2026-12-10', '2027-01-20', '2027-02-20']);
+    eq('카드 추가: 저장·불러오기 뒤에도 유지',
+      C.normalizeState({ settings: { cardBillingDays: { '국민카드': 14, '삼성카드': 20 } } }).settings.cardBillingDays,
+      { '국민카드': 14, '현대카드': null, '롯데카드': null, '신한카드': null, '삼성카드': 20 });
+
     /* ---------------------------------------------------- 상태 정규화·샘플 */
     var norm = C.normalizeState({ theme: 'purple', months: { '2026-12': { salary: '5,000,000' } } });
     eq('정규화: 허용되지 않은 테마는 민트', norm.theme, 'mint');
@@ -650,10 +741,34 @@
     var oldDoc = CL.makeDoc(st, { now: 5000, deviceId: 'PC' });
     delete oldDoc.state.settings.lock;
     eq('자동 병합: 잠금 없는 예전 클라우드 기록도 same', CL.planMerge(st, oldDoc, { sample: C.sampleState() }).action, 'same');
+    /* 카드별 청구일(v1.6.6): 청구일 칸이 없던 시절 올린 클라우드 기록도 같은 내용으로 판단 */
+    var oldDoc2 = CL.makeDoc(st, { now: 5000, deviceId: 'PC' });
+    delete oldDoc2.state.settings.cardBillingDays;
+    eq('자동 병합: 청구일 없는 예전 클라우드 기록도 same', CL.planMerge(st, oldDoc2, { sample: C.sampleState() }).action, 'same');
+    var billState = C.normalizeState(st);
+    billState.settings.cardBillingDays['국민카드'] = 14;
+    eq('자동 병합: 청구일이 다르면 same 아님 → 최신 쪽으로',
+      CL.planMerge(billState, oldDoc2, { sample: C.sampleState(), localAt: 9000 }).action, 'upload');
     var lockState = C.normalizeState(st);
     lockState.settings.lock = { enabled: true, pinHash: 'pabc', setAt: 5000 };
     eq('자동 병합: 잠금이 다르면 same 아님 → 최신 쪽으로',
       CL.planMerge(lockState, oldDoc, { sample: C.sampleState(), localAt: 9000 }).action, 'upload');
+    /* 카드 추가(v1.6.6): 추가한 카드의 청구일도 클라우드 비교에 포함 */
+    var extraA = C.normalizeState(st);
+    extraA.settings.cardBillingDays['삼성카드'] = 20;
+    var extraB = C.normalizeState(st);
+    extraB.settings.cardBillingDays['삼성카드'] = 25;
+    eq('자동 병합: 추가한 카드 청구일이 다르면 same 아님', CL.sameData(extraA, extraB), false);
+    var extraDoc = CL.makeDoc(extraA, { now: 5000, deviceId: 'PC', lastRemoteAt: 5000 });
+    eq('자동 병합: 추가한 카드 청구일이 같으면 same', CL.planMerge(extraA, extraDoc, { sample: C.sampleState() }).action, 'same');
+    var orderA = C.normalizeState(st), orderB = C.normalizeState(st);
+    delete orderA.settings.cardBillingDays['삼성카드']; delete orderA.settings.cardBillingDays['우리카드'];
+    delete orderB.settings.cardBillingDays['삼성카드']; delete orderB.settings.cardBillingDays['우리카드'];
+    orderA.settings.cardBillingDays['삼성카드'] = 20; orderA.settings.cardBillingDays['우리카드'] = 5;
+    orderB.settings.cardBillingDays['우리카드'] = 5; orderB.settings.cardBillingDays['삼성카드'] = 20;
+    eq('자동 병합: 추가한 카드 저장 순서가 달라도 같은 내용', CL.sameData(orderA, orderB), true);
+    eq('클라우드: 추가한 카드 청구일도 올릴 문서에 들어감',
+      CL.makeDoc(extraA, { now: 1, deviceId: 'A' }).state.settings.cardBillingDays['삼성카드'], 20);
     /* 앱이 화면을 그리려고 빈 달만 자동 생성한 상태(localChangedAt은 그대로) — 클라우드 최신을 받아야 함 */
     var autoMonth = {}
     autoMonth[C.todayStr().slice(0, 7)] = C.emptyMonth(C.todayStr().slice(0, 7), 0);

@@ -45,6 +45,18 @@
     { value: 50000, label: '5만' }
   ];
 
+  /* 할부 개월 수 — 자주 쓰는 값은 바로 고르고, 그 밖은 직접 입력(2~36개월) */
+  var INSTALLMENT_MONTHS = [1, 2, 3, 4, 5, 6, 10, 12];
+  var INSTALLMENT_MIN = 2;
+  var INSTALLMENT_MAX = 36;
+
+  /* 카드별 청구일 — 할부 2회차부터 어느 날에 담을지 카드마다 정해 둡니다.
+     미설정(null)이면 결제일과 같은 일자로 담깁니다.
+     기본 4개는 늘 목록에 두고, 설정에서 직접 추가한 카드(삼성카드·우리카드 등)도 함께 씁니다. */
+  var CARD_BILLING_CARDS = ['국민카드', '현대카드', '롯데카드', '신한카드'];
+  var CARD_BILLING_BRANDS = { '국민카드': '국민', '현대카드': '현대', '롯데카드': '롯데', '신한카드': '신한' };
+  var CARD_NAME_MAX = 12;
+
   /* ---------------------------------------------------------------- 숫자/날짜 */
   function num(v) {
     if (typeof v === 'number') return isFinite(v) ? v : 0;
@@ -87,6 +99,145 @@
   }
 
   function dateStr(key, day) { return key + '-' + pad2(day); }
+
+  /* ---------------------------------------------------------------- 할부 */
+  /* 개월 수를 실제 입력할 수 있는 값으로 다듬습니다(1~36). */
+  function instMonths(v) {
+    var n = Math.round(num(v));
+    if (!isFinite(n) || n < 1) n = 1;
+    if (n > INSTALLMENT_MAX) n = INSTALLMENT_MAX;
+    return n;
+  }
+
+  /* 총액을 개월 수로 나눈 회차별 금액 — 원 단위 자투리는 첫 달에 더합니다.
+     예) 300,000원 × 3개월 → [100000, 100000, 100000], 100,000원 × 3개월 → [33340, 33330, 33330] */
+  function instAmounts(total, months) {
+    var t = Math.abs(round(total));
+    var n = instMonths(months);
+    var each = Math.floor(t / n);
+    var rest = t - each * n;
+    var out = [];
+    for (var i = 0; i < n; i++) out.push(i === 0 ? each + rest : each);
+    return out;
+  }
+
+  /* 카드 이름 다듬기 — 띄어쓰기를 없애 '삼성 카드'와 '삼성카드'를 같은 카드로 봅니다(최대 12자).
+     화면에 그대로 그리는 이름이라 따옴표·꺾쇠 같은 글자는 빼 둡니다. */
+  function normalizeCardName(name) {
+    return String(name == null ? '' : name).replace(/\s+/g, '').replace(/[<>"'`\\]/g, '');
+  }
+
+  /* 기본 카드 + 직접 추가한 카드 이름 목록 (기본 4개가 먼저, 추가한 카드는 넣은 순서대로) */
+  function billingCardNames(cardBillingDays) {
+    var o = (cardBillingDays && typeof cardBillingDays === 'object') ? cardBillingDays : {};
+    var out = CARD_BILLING_CARDS.slice();
+    Object.keys(o).forEach(function (key) {
+      var name = normalizeCardName(key);
+      if (!name || out.indexOf(name) >= 0) return;
+      out.push(name);
+    });
+    return out;
+  }
+
+  /* 설정에서 지울 수 없는 기본 카드인지 */
+  function isDefaultBillingCard(name) {
+    return CARD_BILLING_CARDS.indexOf(normalizeCardName(name)) >= 0;
+  }
+
+  /* 카드별 청구일 설정을 정리합니다 — 기본 4개 키를 늘 두고, 추가한 카드도 함께 1~31 또는 null로 맞춥니다. */
+  function normalizeCardBillingDays(raw) {
+    var o = (raw && typeof raw === 'object') ? raw : {};
+    var out = {};
+    function put(name, day) {
+      var d = Math.round(num(day));
+      out[name] = (isFinite(d) && d >= 1 && d <= 31) ? d : null;
+    }
+    CARD_BILLING_CARDS.forEach(function (name) { put(name, o[name]); });
+    Object.keys(o).forEach(function (key) {
+      var name = normalizeCardName(key);
+      if (!name) return;
+      if (out.hasOwnProperty(name)) {
+        if (out[name] == null) put(name, o[key]);
+        return;
+      }
+      put(name, o[key]);
+    });
+    return out;
+  }
+
+  /* 카드 추가 — 빈 이름·이미 있는 이름·너무 긴 이름은 넣지 않고 이유를 돌려줍니다. */
+  function addCardBillingDay(raw, name, day) {
+    var days = normalizeCardBillingDays(raw);
+    var n = normalizeCardName(name);
+    var d = Math.round(num(day));
+    if (!n) return { ok: false, reason: 'empty', days: days };
+    if (n.length > CARD_NAME_MAX) return { ok: false, reason: 'long', days: days };
+    if (days.hasOwnProperty(n)) return { ok: false, reason: 'dup', card: n, days: days };
+    if (!(isFinite(d) && d >= 1 && d <= 31)) return { ok: false, reason: 'day', days: days };
+    days[n] = d;
+    return { ok: true, card: n, days: days };
+  }
+
+  /* 추가한 카드 지우기 — 기본 4개 카드는 지우지 않습니다(청구일은 미설정으로 바꿀 수 있음). */
+  function removeCardBillingDay(raw, name) {
+    var days = normalizeCardBillingDays(raw);
+    var n = normalizeCardName(name);
+    if (n && CARD_BILLING_CARDS.indexOf(n) >= 0) return { ok: false, reason: 'default', days: days };
+    if (!n || !days.hasOwnProperty(n)) return { ok: false, reason: 'missing', days: days };
+    delete days[n];
+    return { ok: true, card: n, days: days };
+  }
+
+  /* 결제수단 글자('국민카드', 'KB국민체크', '삼성카드')에서 카드 이름을 찾습니다. 없으면 ''. */
+  function billingCardKey(method, cardBillingDays) {
+    var m = String(method == null ? '' : method).replace(/\s+/g, '');
+    if (!m) return '';
+    /* 이름이 긴 카드부터 맞춰 봅니다('삼성체크카드'가 '삼성카드'보다 먼저) */
+    var names = billingCardNames(cardBillingDays).sort(function (a, b) { return b.length - a.length; });
+    var i;
+    for (i = 0; i < names.length; i++) {
+      if (m.indexOf(names[i]) >= 0) return names[i];
+    }
+    for (i = 0; i < names.length; i++) {
+      var brand = CARD_BILLING_BRANDS[names[i]] ||
+        (names[i].slice(-2) === '카드' && names[i].length > 2 ? names[i].slice(0, -2) : '');
+      if (brand && brand.length >= 2 && m.indexOf(brand) >= 0) return names[i];
+    }
+    return '';
+  }
+
+  /* 결제수단에 맞는 청구일(1~31). 미설정이거나 카드가 아니면 0. */
+  function billingDayFor(cardBillingDays, method) {
+    var key = billingCardKey(method, cardBillingDays);
+    if (!key) return 0;
+    var days = normalizeCardBillingDays(cardBillingDays);
+    return days[key] || 0;
+  }
+
+  /* 할부 회차별 날짜.
+     1회차는 결제한 날 그대로, 2회차부터는 청구일이 있으면 그 날(그 달에 그 날이 없으면 말일),
+     없으면 결제일과 같은 일자(그 달에 그 날이 없으면 말일)로 담습니다. */
+  function instDates(date, months, billingDay) {
+    var base = String(date || todayStr()).slice(0, 10);
+    var baseYm = isYM(base.slice(0, 7)) ? base.slice(0, 7) : todayStr().slice(0, 7);
+    var day = Math.min(Math.max(Math.round(num(base.slice(8, 10))) || 1, 1), 31);
+    var bill = Math.round(num(billingDay));
+    if (!(bill >= 1 && bill <= 31)) bill = 0;
+    var n = instMonths(months);
+    var out = [];
+    for (var i = 0; i < n; i++) {
+      var ym = addMonths(baseYm, i);
+      var want = i === 0 ? day : (bill || day);
+      out.push(dateStr(ym, Math.min(want, daysInMonth(ym))));
+    }
+    return out;
+  }
+
+  /* 할부 내역이면 '할부 2/3', 아니면 '' */
+  function instLabel(inst) {
+    if (!inst || !inst.of || inst.of < 2) return '';
+    return '할부 ' + inst.n + '/' + inst.of;
+  }
 
   function weekdayOf(key, day) {
     var p = parseYM(key);
@@ -150,6 +301,8 @@
       ollamaModel: 'qwen2.5vl:7b',
       defaultMethod: '국민카드',
       defaultSalary: 0,
+      /* 카드별 청구일 — 할부 2회차부터 이 날짜로 담깁니다(미설정이면 결제일과 같은 날) */
+      cardBillingDays: normalizeCardBillingDays(null),
       /* 앱 잠금 — 4자리 숫자. 화면에 그대로 남기지 않도록 해시만 보관합니다. */
       lock: { enabled: false, pinHash: '', setAt: 0 },
       cloud: defaultCloud()
@@ -188,7 +341,7 @@
   function normalizeTx(t, i) {
     var o = t || {};
     var type = o.type === 'income' ? 'income' : 'expense';
-    return {
+    var tx = {
       id: o.id || 'tx-' + i,
       date: String(o.date || '').slice(0, 10),
       type: type,
@@ -198,6 +351,17 @@
       method: o.method || '',
       source: o.source || 'manual'
     };
+    /* 할부로 나눠 담은 내역이면 회차 정보를 남깁니다(저장·동기화 뒤에도 유지).
+       일반 내역에는 이 칸을 만들지 않아 저장 파일이 불필요하게 커지지 않습니다. */
+    if (o.inst && num(o.inst.of) > 1) {
+      tx.inst = {
+        id: String(o.inst.id || ''),
+        n: Math.min(Math.max(num(o.inst.n) || 1, 1), num(o.inst.of)),
+        of: num(o.inst.of),
+        total: Math.abs(num(o.inst.total)) || Math.abs(num(o.amount))
+      };
+    }
+    return tx;
   }
 
   function normalizeAssets(a) {
@@ -232,6 +396,7 @@
       accounts: []
     };
     out.settings.cloud = normalizeCloudSettings(s.settings && s.settings.cloud);
+    out.settings.cardBillingDays = normalizeCardBillingDays(out.settings.cardBillingDays);
     var lk = out.settings.lock || {};
     out.settings.lock = {
       enabled: !!lk.enabled && !!lk.pinHash,
@@ -1116,6 +1281,16 @@
     EXPENSE_CATEGORIES: EXPENSE_CATEGORIES,
     INCOME_CATEGORIES: INCOME_CATEGORIES,
     FIXED_CATEGORY: FIXED_CATEGORY,
+    INSTALLMENT_MONTHS: INSTALLMENT_MONTHS,
+    INSTALLMENT_MIN: INSTALLMENT_MIN, INSTALLMENT_MAX: INSTALLMENT_MAX,
+    instMonths: instMonths, instAmounts: instAmounts, instLabel: instLabel,
+    CARD_BILLING_CARDS: CARD_BILLING_CARDS, CARD_NAME_MAX: CARD_NAME_MAX,
+    normalizeCardName: normalizeCardName, billingCardNames: billingCardNames,
+    isDefaultBillingCard: isDefaultBillingCard,
+    normalizeCardBillingDays: normalizeCardBillingDays,
+    addCardBillingDay: addCardBillingDay, removeCardBillingDay: removeCardBillingDay,
+    billingCardKey: billingCardKey,
+    billingDayFor: billingDayFor, instDates: instDates,
     QUICK_CATEGORIES: QUICK_CATEGORIES, QUICK_METHODS: QUICK_METHODS, QUICK_AMOUNTS: QUICK_AMOUNTS,
     quickCategory: quickCategory, addQuickExpense: addQuickExpense,
     num: num, round: round, won: won, wonUnit: wonUnit, pad2: pad2,

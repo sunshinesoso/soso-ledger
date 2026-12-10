@@ -449,6 +449,31 @@
       pinHash: String(lock.pinHash || ''),
       setAt: Number(lock.setAt) || 0
     };
+    /* 카드별 청구일이 없던 시절(v1.6.4 이전)에 올린 클라우드 기록도 ‘청구일 미설정’으로 보고
+       같은 내용인지 비교합니다 — 청구일 칸을 추가했다는 이유로 다르다고 판단하지 않도록.
+       기본 4개 카드 말고 설정에서 직접 추가한 카드도 값까지 맞춰 비교합니다.
+       추가한 카드는 이름 순으로 넣어, 기기마다 저장 순서가 달라도 같은 내용으로 판단합니다. */
+    var billing = (settings.cardBillingDays && typeof settings.cardBillingDays === 'object') ? settings.cardBillingDays : {};
+    delete settings.cardBillingDays;
+    var billDays = {};
+    var billDay = function (v) {
+      var d = Math.round(Number(v));
+      return (d >= 1 && d <= 31) ? d : null;
+    };
+    var extra = {};
+    Object.keys(billing).forEach(function (key) {
+      var name = String(key).replace(/\s+/g, '').replace(/[<>"'`\\]/g, '');
+      if (!name) return;
+      if (extra[name] == null) extra[name] = billing[key];
+    });
+    ['국민카드', '현대카드', '롯데카드', '신한카드'].forEach(function (card) {
+      billDays[card] = billDay(billing[card]);
+      delete extra[card];
+    });
+    Object.keys(extra).sort().forEach(function (name) {
+      billDays[name] = billDay(extra[name]);
+    });
+    settings.cardBillingDays = billDays;
     return JSON.stringify({ theme: s.theme, settings: settings, months: s.months || {}, accounts: s.accounts || [] });
   }
 
