@@ -583,6 +583,7 @@
     return '<section class="card">' +
       '<div class="card-head"><h2>' + C.parseYM(m.ym).month + '월 고정지출 (예상 vs 실지출)</h2>' +
       '<div class="filters">' +
+      '<button type="button" class="btn sm" data-action="clear-fixed-actual">🧹 실지출만 비우기</button>' +
       '<button type="button" class="btn sm" data-action="copy-prev">↺ 지난달 고정지출 불러오기</button>' +
       '<button type="button" class="btn sm" data-action="add-group">＋ 그룹 추가</button>' +
       '</div></div>' +
@@ -715,6 +716,7 @@
         '<header><div><div class="acc-name">' + esc(acc.name) + '</div>' +
         '<div class="tiny muted">기초 ' + C.won(acc.opening) + '원 · 기록 ' + acc.entries.length + '건</div></div>' +
         '<div style="text-align:right"><div class="acc-balance">' + C.won(bal) + '<span class="tiny muted">원</span></div>' +
+        '<button type="button" class="btn ghost sm" data-action="edit-account" data-id="' + esc(acc.id) + '">수정</button>' +
         '<button type="button" class="btn ghost sm" data-action="del-account" data-id="' + esc(acc.id) + '">통장 삭제</button></div></header>' +
         (series.length > 1 ? lineSVG(series, { label: acc.name + ' 잔액 추이' }) : '') +
         '<div class="acc-entries">' + (entries.length ? entries.map(function (e) {
@@ -1365,7 +1367,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.6.1 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.6.2 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }
@@ -2036,12 +2038,15 @@
       '<button type="button" class="btn primary" data-action="add-tx" data-date="' + esc(date) + '">＋ 이 날 내역 추가</button>', 'narrow'));
   }
 
-  function openAccountModal() {
-    openModal(modalShell('통장 추가',
-      '<div class="field"><label for="accName">통장 이름</label><input id="accName" type="text" placeholder="예: 생활비 통장"></div>' +
-      '<div class="field"><label for="accOpening">기초 잔액</label><input id="accOpening" type="text" inputmode="numeric" placeholder="0"></div>',
+  /* acc 를 넘기면 그 통장의 이름·기초 잔액을 고치는 “통장 수정” 모달이 됩니다. */
+  function openAccountModal(acc) {
+    var editing = !!acc;
+    openModal(modalShell(editing ? '통장 수정' : '통장 추가',
+      '<div class="field"><label for="accName">통장 이름</label><input id="accName" type="text" placeholder="예: 생활비 통장" value="' + (editing ? esc(acc.name) : '') + '"></div>' +
+      '<div class="field"><label for="accOpening">기초 잔액</label><input id="accOpening" type="text" inputmode="numeric" placeholder="0" value="' + (editing && acc.opening ? C.won(acc.opening) : '') + '"></div>',
       '<button type="button" class="btn" data-action="close-modal">취소</button>' +
-      '<button type="button" class="btn primary" data-action="account-save">추가</button>', 'narrow'));
+      '<button type="button" class="btn primary" data-action="account-save"' +
+      (editing ? ' data-edit-id="' + esc(acc.id) + '"' : '') + '>' + (editing ? '저장' : '추가') + '</button>', 'narrow'));
   }
 
   /* ================================================================ 이벤트 */
@@ -2222,6 +2227,19 @@
       }
 
       /* 고정지출 */
+      case 'clear-fixed-actual': {
+        /* 이번 달 고정지출의 예상금액은 그대로 두고 실지출만 0원으로 비웁니다.
+           다른 달·월별 가계부 내역·예비비·자산은 건드리지 않습니다. */
+        var cf = C.fixedTotals(ensureMonth(ui.ym));
+        if (!cf.itemCount || !cf.actual) { toast('비울 실지출 내역이 없습니다'); break; }
+        if (!window.confirm('이번 달 고정지출의 예상금액은 그대로 두고 실지출만 모두 0원으로 비울까요?')) break;
+        var cm = ensureMonth(ui.ym);
+        cm.fixedGroups.forEach(function (g) {
+          (g.items || []).forEach(function (it) { it.actual = 0; });
+        });
+        persist(); render(); toast('고정지출 실지출을 비웠습니다');
+        break;
+      }
       case 'copy-prev': {
         var prev = state.months[C.addMonths(ui.ym, -1)];
         if (!prev || !prev.fixedGroups.length) { toast('지난달에 저장된 고정지출이 없습니다'); break; }
@@ -2324,10 +2342,25 @@
 
       /* 예비비 */
       case 'add-account': openAccountModal(); break;
+      case 'edit-account': {
+        var eid0 = el.getAttribute('data-id');
+        var editAcc = state.accounts.filter(function (a) { return a.id === eid0; })[0];
+        if (editAcc) openAccountModal(editAcc);
+        break;
+      }
       case 'account-save': {
         var an = document.getElementById('accName').value.trim();
         if (!an) { toast('통장 이름을 입력해 주세요'); break; }
-        state.accounts.push({ id: C.uid('acc'), name: an, opening: C.num(document.getElementById('accOpening').value), entries: [] });
+        var opening = C.num(document.getElementById('accOpening').value);
+        var editId = el.getAttribute('data-edit-id');
+        var target = editId ? state.accounts.filter(function (a) { return a.id === editId; })[0] : null;
+        if (target) {
+          target.name = an;
+          target.opening = opening;
+          persist(); closeModal(); render(); toast('통장을 수정했습니다');
+          break;
+        }
+        state.accounts.push({ id: C.uid('acc'), name: an, opening: opening, entries: [] });
         persist(); closeModal(); render(); toast('통장을 추가했습니다');
         break;
       }
