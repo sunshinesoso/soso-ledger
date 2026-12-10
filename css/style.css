@@ -175,6 +175,28 @@ a { color: var(--primary-ink); }
   color: var(--primary-ink);
 }
 
+/* 메인 화면 상단 ‘지금 잠그기’ — ⚙ 설정 바로 옆, 앱 잠금이 켜져 있을 때만 보입니다.
+   설정 버튼과 같은 36px 아이콘 버튼이되, 누르는 동작임이 보이도록 테마 색을 은은하게 둘렀습니다. */
+.icon-btn.lock-btn {
+  background: var(--primary-soft);
+  border-color: var(--primary-soft-2);
+  color: var(--primary-ink);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .04);
+  transition: background .12s ease, transform .08s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.icon-btn.lock-btn svg { width: 17px; height: 17px; display: block; }
+.icon-btn.lock-btn:hover { background: var(--primary-soft-2); }
+.icon-btn.lock-btn:active { transform: scale(.94); }
+.icon-btn.lock-btn[hidden] { display: none; }
+body[data-theme="chiikawa"] .icon-btn.lock-btn {
+  background: #fff1f5;
+  border: 1.5px solid #f6cfda;
+  color: #d9708a;
+  box-shadow: 0 3px 9px rgba(176, 102, 118, .12);
+}
+body[data-theme="chiikawa"] .icon-btn.lock-btn:hover { background: #ffe6ed; }
+
 .theme-switch {
   display: inline-flex;
   align-items: center;
@@ -908,9 +930,11 @@ svg.line { width: 100%; height: auto; display: block; }
   .topbar { gap: 8px; padding: 6px 2px 10px; }
   .brand h1 { font-size: 17px; }
   .brand .brand-text p { display: none; }
-  .top-actions { width: 100%; justify-content: space-between; }
-  .month-label { min-width: 98px; font-size: 13px; }
-  .theme-dot { padding: 5px 6px; font-size: 0; gap: 0; }
+  .top-actions { width: 100%; justify-content: space-between; gap: 6px; }
+  .month-label { min-width: 92px; font-size: 13px; padding: 4px 6px; }
+  /* 폰에서는 테마 점 간격을 살짝 줄여 달력·테마·잠금·설정이 한 줄에 들어가게 합니다. */
+  .theme-switch { padding: 2px; }
+  .theme-dot { padding: 5px; font-size: 0; gap: 0; }
   .theme-dot i { width: 12px; height: 12px; }
   .tabs { top: 2px; padding: 5px; border-radius: 12px; }
   .tab { padding: 8px 11px; font-size: 12.5px; }
@@ -1468,6 +1492,14 @@ body[data-theme="chiikawa"] .lock-key.fn { background: #fff5f7; color: #a9848d; 
   40% { transform: translateX(7px); }
   60% { transform: translateX(-5px); }
   80% { transform: translateX(3px); }
+}
+
+/* 아주 좁은 폰(360~380px)에서도 달력·테마·잠금·설정이 한 줄에 들어가게 조금 더 좁힙니다. */
+@media (max-width: 380px) {
+  .top-actions { gap: 4px; }
+  .month-label { min-width: 80px; font-size: 12.5px; padding: 4px 4px; }
+  .theme-switch { padding: 1px; }
+  .theme-dot { padding: 4px; }
 }
 
 @media (min-width: 720px) {

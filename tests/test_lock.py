@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""소소 가계부 · 앱 잠금(4자리 숫자) 화면 테스트 (v1.6.4)
+"""소소 가계부 · 앱 잠금(4자리 숫자) 화면 테스트 (v1.6.5)
 
 설정에서 잠금 켜기(1차 → 확인 2차) → ‘지금 잠그기’ → 틀린 번호 오류 → 맞는 번호로 해제
 → 새로고침해도 잠금 유지(본문 가림) → 끄기까지 실제 앱 화면으로 확인합니다.
+메인 화면 상단(⚙ 왼쪽) 잠금 버튼의 표시/숨김·클릭 잠금과 폰(360·390·414) 한 줄 배치도 확인합니다.
 
 Firestore 는 건드리지 않습니다(잠금 테스트는 로컬 저장소만 사용).
 
@@ -143,6 +144,30 @@ def tap(page, digits):
         page.wait_for_timeout(40)
 
 
+def main_btn(page):
+    """상단 ‘지금 잠그기’ 버튼의 상태(숨김 여부·실제 크기·동작)를 읽습니다."""
+    return page.evaluate("""() => {
+      var b = document.getElementById('mainLockBtn');
+      if (!b) return null;
+      var r = b.getBoundingClientRect();
+      return { hidden: b.hidden, display: getComputedStyle(b).display, w: r.width, h: r.height,
+               action: b.getAttribute('data-action'), label: b.getAttribute('aria-label') };
+    }""")
+
+
+def top_row(page):
+    """상단 바 요소(달력·테마·잠금·설정)의 화면 좌표 — 한 줄 배치를 확인합니다."""
+    return page.evaluate("""() => {
+      var sel = ['.month-label', '.theme-switch', '#mainLockBtn', '.icon-btn.gear'];
+      return sel.map(function (s) {
+        var el = document.querySelector(s);
+        if (!el) return null;
+        var r = el.getBoundingClientRect();
+        return { sel: s, x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, h: r.height };
+      });
+    }""")
+
+
 def shot(page, name, full=False):
     path = os.path.join(DOWNLOADS, name)
     page.screenshot(path=path, full_page=full)
@@ -176,7 +201,8 @@ def main():
         check('1) 섹션 제목 4자리 숫자', '앱 잠금 (4자리 숫자)' in body_text(page))
         check('1) 스위치 꺼짐', page.get_attribute('[data-action="lock-toggle"]', 'aria-checked') == 'false')
         check('1) “잠금 켜기 (4자리 정하기)” 버튼', page.locator('[data-action="lock-change"]').count() == 1)
-        check('1) 설정 버전 1.6.4', '버전 1.6.4' in body_text(page))
+        check('1) 설정 버전 1.6.5', '버전 1.6.5' in body_text(page))
+        check('1) 잠금 꺼짐이면 메인 잠금 버튼 숨김', not page.locator('#mainLockBtn').is_visible())
         page.evaluate("document.getElementById('lockSection').scrollIntoView({block:'center'})")
         page.wait_for_timeout(250)
         shots.append(shot(page, 'soso-lock-02-settings-off.png'))
@@ -229,7 +255,7 @@ def main():
         check('2) 켰다는 토스트', '앱 잠금을 켰어요' in toast_text(page), toast_text(page))
         check('2) 4자리가 저장소에 그대로 남지 않음', PIN not in stored_raw(page))
         check('2) 설정에 켜짐 상태·비밀번호 변경·지금 잠그기',
-              page.locator('[data-action="lock-now"]').count() == 1 and page.locator('[data-action="lock-toggle"]').count() == 1
+              page.locator('#modalRoot [data-action="lock-now"]').count() == 1 and page.locator('[data-action="lock-toggle"]').count() == 1
               and page.get_attribute('[data-action="lock-toggle"]', 'aria-checked') == 'true')
         shots.append(shot(page, 'soso-lock-05-settings-on.png'))
 
@@ -327,6 +353,108 @@ def main():
               page.evaluate("[document.documentElement.scrollWidth, window.innerWidth]"))
         check('6) 콘솔·페이지 오류 없음', not errors, errors[:3])
         ctx.close()
+
+        # ------------------------------------------------------------ 7) 메인 화면 상단 잠금 버튼(⚙ 왼쪽)
+        ctx, page, errors = new_ctx(browser, base, seed_state())
+        page.goto(base, wait_until='load')
+        page.wait_for_timeout(800)
+        info = main_btn(page)
+        check('7) 상단에 잠금 버튼(#mainLockBtn, data-action=lock-now)',
+              info and info['action'] == 'lock-now' and info['label'] == '지금 잠그기', info)
+        check('7) 잠금 꺼짐이면 hidden·display:none(자리 차지 없음)',
+              info and info['hidden'] is True and info['display'] == 'none' and info['w'] == 0, info)
+
+        # 설정에서 켜면 새로고침 없이 바로 나타남
+        page.click('[data-action="open-settings"]')
+        page.wait_for_timeout(350)
+        page.click('[data-action="lock-change"]')
+        page.wait_for_timeout(350)
+        tap(page, PIN)
+        page.wait_for_timeout(300)
+        tap(page, PIN)
+        page.wait_for_timeout(600)
+        check('7) 설정에서 켜면 새로고침 없이 보임', page.evaluate("!document.getElementById('mainLockBtn').hidden"))
+        page.click('#modalRoot .close-x')
+        page.wait_for_timeout(400)
+        check('7) 설정을 닫으면 메인 화면에 보임', page.locator('#mainLockBtn').is_visible())
+
+        rows = top_row(page)
+        month, theme, lock, gear = rows
+        check('7) PC 상단: 달력·테마·잠금·설정이 같은 줄',
+              all(r and abs(r['y'] - gear['y']) <= 4 for r in rows), rows)
+        check('7) PC 상단: 잠금 버튼이 ⚙ 바로 왼쪽(테마 점과 설정 사이)',
+              theme['x'] < lock['x'] < gear['x'] and 20 <= (gear['x'] - lock['x']) <= 60,
+              [theme, lock, gear])
+        page.click('[data-action="open-settings"]')
+        page.wait_for_timeout(350)
+        check('7) 설정 모달의 지금 잠그기 버튼도 그대로 있음',
+              page.locator('#modalRoot [data-action="lock-now"]').count() == 1)
+        page.click('#modalRoot .close-x')
+        page.wait_for_timeout(350)
+        shots.append(shot(page, 'soso-lock-11-main-btn.png'))
+
+        # 눌러서 즉시 잠금 → 4자리로 해제
+        page.click('#mainLockBtn')
+        page.wait_for_timeout(400)
+        check('7) 버튼을 누르면 즉시 잠금 화면', lock_on_screen(page) and page.evaluate("document.body.classList.contains('locked')"))
+        cover = page.evaluate("""() => {
+          var h = document.getElementById('lockRoot');
+          var r = h.getBoundingClientRect();
+          var s = getComputedStyle(h.querySelector('.lock-screen'));
+          return { w: r.width, h: r.height, iw: innerWidth, ih: innerHeight, opacity: s.opacity, bg: s.backgroundColor };
+        }""")
+        check('7) 잠금 화면이 본문을 화면 전체로 덮음(불투명)',
+              cover['w'] >= cover['iw'] and cover['h'] >= cover['ih'] - 1
+              and cover['opacity'] == '1' and cover['bg'] not in ('rgba(0, 0, 0, 0)', 'transparent'), cover)
+        check('7) 메인 버튼에서도 비밀번호 안내', '비밀번호 4자리를 입력하세요' in body_text(page))
+        shots.append(shot(page, 'soso-lock-12-main-btn-locked.png'))
+        tap(page, PIN)
+        page.wait_for_timeout(500)
+        check('7) 4자리로 풀면 메인으로 돌아옴', not lock_on_screen(page) and '잠금 테스트 지출' in body_text(page))
+        check('7) 풀린 뒤에도 잠금 버튼 보임', page.locator('#mainLockBtn').is_visible())
+
+        # 설정에서 끄면 바로 숨김(새로고침 없이)
+        page.click('[data-action="open-settings"]')
+        page.wait_for_timeout(350)
+        page.click('[data-action="lock-toggle"]')
+        page.wait_for_timeout(500)
+        check('7) 설정에서 끄면 바로 숨김', page.evaluate("document.getElementById('mainLockBtn').hidden"))
+        page.click('#modalRoot .close-x')
+        page.wait_for_timeout(350)
+        check('7) 끈 뒤 메인에 잠금 버튼 없음', not page.locator('#mainLockBtn').is_visible())
+        page.reload(wait_until='load')
+        page.wait_for_timeout(800)
+        check('7) 새로고침해도 잠금 버튼 없음', not page.locator('#mainLockBtn').is_visible())
+        check('7) 콘솔·페이지 오류 없음', not errors, errors[:3])
+        ctx.close()
+
+        # ------------------------------------------------------------ 8) 폰(360·390·414)에서도 한 줄
+        for w in (360, 390, 414):
+            ctx, page, errors = new_ctx(browser, base, seed_state(), width=w, height=844, mobile=True)
+            arm_lock(page)
+            page.goto(base, wait_until='load')
+            page.wait_for_timeout(900)
+            tap(page, PIN)
+            page.wait_for_timeout(500)
+            rows = top_row(page)
+            month, theme, lock, gear = rows
+            check('8) %dpx: 달력·테마·잠금·설정이 한 줄' % w,
+                  all(r and abs(r['y'] - gear['y']) <= 6 for r in rows), rows)
+            check('8) %dpx: 잠금 버튼이 ⚙ 왼쪽에 붙어 있음' % w,
+                  theme['x'] < lock['x'] < gear['x'] and 20 <= (gear['x'] - lock['x']) <= 60,
+                  [round(theme['x']), round(lock['x']), round(gear['x'])])
+            check('8) %dpx: 잠금 버튼 잘리지 않고 보임' % w,
+                  page.locator('#mainLockBtn').is_visible() and lock['w'] >= 28 and lock['h'] >= 28,
+                  [lock['w'], lock['h']])
+            check('8) %dpx: 가로 넘침 없음' % w, page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"),
+                  page.evaluate("[document.documentElement.scrollWidth, window.innerWidth]"))
+            if w == 390:
+                shots.append(shot(page, 'soso-lock-13-mobile-main-btn.png'))
+            page.click('#mainLockBtn')
+            page.wait_for_timeout(400)
+            check('8) %dpx: 폰에서 눌러 즉시 잠금' % w, lock_on_screen(page))
+            check('8) %dpx: 콘솔·페이지 오류 없음' % w, not errors, errors[:3])
+            ctx.close()
 
         browser.close()
 

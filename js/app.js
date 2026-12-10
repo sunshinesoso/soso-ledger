@@ -282,6 +282,7 @@
 
   function render() {
     document.body.dataset.theme = state.theme;
+    paintMainLock();
     var quick = ui.mode === 'quick';
     document.body.classList.toggle('quick-mode', quick);
     if (quick) {
@@ -1339,6 +1340,13 @@
     return state.settings.lock;
   }
   function lockOn() { var l = lockCfg(); return !!(l.enabled && l.pinHash); }
+
+  /* 메인 화면 상단(⚙ 옆)의 ‘지금 잠그기’ 버튼 — 앱 잠금이 켜져 있을 때만 보입니다.
+     (끔·켬은 설정에서 바꾸므로 그때마다 여기서 다시 맞춥니다) */
+  function paintMainLock() {
+    var btn = document.getElementById('mainLockBtn');
+    if (btn) btn.hidden = !lockOn();
+  }
   /* 화면·저장소에 4자리를 그대로 남기지 않기 위한 짧은 해시 — 어깨너머로 보는 것을 막는
      생활용 잠금이라 암호화가 아니라 화면 가림이 목적입니다. */
   function pinHash(pin) {
@@ -1418,6 +1426,7 @@
   function hideLock() {
     var host = document.getElementById('lockRoot');
     lockView = { mode: null, digits: '', stage: 'first', firstHash: '', error: '', notice: '', busy: false };
+    paintMainLock();
     document.documentElement.classList.remove('lock-boot');
     document.body.classList.remove('locked');
     if (!host) return;
@@ -1599,7 +1608,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.6.4 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.6.5 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }
@@ -2405,6 +2414,7 @@
           lockCfg().enabled = false;
           lockCfg().pinHash = '';
           persist();
+          paintMainLock();
           rerenderSettings();
           toast('앱 잠금을 껐어요');
         } else {
