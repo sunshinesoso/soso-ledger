@@ -26,7 +26,7 @@
     { id: 'assets', label: '자산관리' }
   ];
 
-  var THEME_NAME = { mint: 'Mint', gray: 'Gray', pink: 'Pink' };
+  var THEME_NAME = { mint: 'Mint', gray: 'Gray', pink: 'Pink', chiikawa: '치이카와' };
   var PALETTES = {
     mint: ['#0f9d74', '#34c39f', '#8ad9c2', '#d7b25a', '#4a90e2', '#9b8cf0', '#e07a5f'],
     gray: ['#5b6470', '#7f8a99', '#a9b2bf', '#c9ab63', '#6f93bb', '#9b8cf0', '#c98474'],
@@ -803,7 +803,7 @@
   }
 
   function quickThemeDots() {
-    return ['mint', 'gray', 'pink'].map(function (t) {
+    return ['mint', 'gray', 'pink', 'chiikawa'].map(function (t) {
       return '<button type="button" class="theme-dot" data-action="theme" data-value="' + t + '" aria-label="' + esc(THEME_NAME[t]) + ' 테마" aria-pressed="' + (state.theme === t) + '"><i></i>' + esc(THEME_NAME[t]) + '</button>';
     }).join('');
   }
@@ -1326,7 +1326,7 @@
     var body =
       '<div class="settings-section"><h3>테마</h3><p>상단에서도 바로 바꿀 수 있어요.</p>' +
       '<div class="seg">' +
-      ['mint', 'gray', 'pink'].map(function (t) {
+      ['mint', 'gray', 'pink', 'chiikawa'].map(function (t) {
         return '<button type="button" data-action="theme" data-value="' + t + '" aria-pressed="' + (state.theme === t) + '">' + THEME_NAME[t] + '</button>';
       }).join('') + '</div></div>' +
 
@@ -1367,7 +1367,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.6.2 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.6.3 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }

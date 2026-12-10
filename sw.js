@@ -1,5 +1,5 @@
 /*! 소소 가계부 서비스워커 — 정적 파일 캐시로 오프라인에서도 열립니다. */
-var CACHE_NAME = 'soso-ledger-v1.6.2';
+var CACHE_NAME = 'soso-ledger-v1.6.3';
 var PRECACHE = [
   './',
   './index.html',
@@ -12,6 +12,8 @@ var PRECACHE = [
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/icon-maskable-512.png',
+  './icons/chiikawa_mascot.png',
+  './icons/chiikawa_friends.png',
   './tests/index.html',
   './tests/tests.js'
 ];

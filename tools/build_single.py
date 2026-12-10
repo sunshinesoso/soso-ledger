@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """소소 가계부 오프라인 단일 파일 사본(HTML 1개)을 만듭니다.
 
-index.html + css/style.css + js/*.js + 아이콘을 한 파일에 인라인으로 넣습니다.
+index.html + css/style.css + js/*.js + 아이콘·치이카와 이미지를 한 파일에 인라인으로 넣습니다.
 실행:
     python3 tools/build_single.py                 # → ../../downloads/소소가계부_앱.html (워크스페이스 기준)
     python3 tools/build_single.py 결과경로.html
@@ -60,6 +60,10 @@ def build(html):
         '<link rel="stylesheet" href="css/style.css">',
         "<style>\n" + css + NOTE_CSS + "</style>",
     )
+
+    # 치이카와 테마 이미지도 파일 안에 넣어 둡니다(사본은 icons/ 폴더가 없어도 열려야 함)
+    for icon in ("icons/chiikawa_mascot.png", "icons/chiikawa_friends.png"):
+        html = html.replace('src="%s"' % icon, 'src="%s"' % data_uri(icon, "image/png"))
     html = html.replace('<div class="app">\n', '<div class="app">\n' + NOTE_HTML, 1)
 
     # 푸터: 사본 표시 + 앱이 상태 문구를 바꿀 수 있는 span 유지

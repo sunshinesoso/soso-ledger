@@ -10,7 +10,7 @@
   'use strict';
 
   var VERSION = 1;
-  var THEMES = ['mint', 'gray', 'pink'];
+  var THEMES = ['mint', 'gray', 'pink', 'chiikawa'];
 
   var EXPENSE_CATEGORIES = [
     '식비', '생필품', '교통', '주거·공과금', '통신', '교육', '의료',

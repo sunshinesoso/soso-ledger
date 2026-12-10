@@ -279,6 +279,14 @@
     ok('정규화: AI 설정 기본값', norm.settings.aiProvider === 'gemini' && norm.settings.ollamaModel === 'qwen2.5vl:7b', norm.settings);
     eq('정규화: null 안전', C.normalizeState(null).theme, 'mint');
 
+    /* 치이카와 테마(v1.6.3): 허용 목록에 추가하되 기본값은 민트 그대로 */
+    eq('테마: 치이카와 허용 목록에 포함', C.THEMES.indexOf('chiikawa') >= 0, true);
+    eq('테마: 치이카와 선택 유지', C.normalizeState({ theme: 'chiikawa' }).theme, 'chiikawa');
+    eq('테마: 치이카와 저장 후 다시 정규화해도 유지',
+      C.normalizeState(C.normalizeState({ theme: 'chiikawa' })).theme, 'chiikawa');
+    eq('테마: 새로 시작한 상태의 기본 테마는 민트', C.sampleState().theme, 'mint');
+    eq('테마: 치이카와에서 민트로 되돌리기', C.normalizeState({ theme: 'mint' }).theme, 'mint');
+
     var sample = C.sampleState();
     eq('샘플: 3개월', Object.keys(sample.months).length, 3);
     eq('샘플: 9개 고정지출 그룹', sample.months['2026-12'].fixedGroups.length, 9);
@@ -296,6 +304,11 @@
     var cardNames = ['국민카드', '현대카드', '롯데카드', '신한카드', '국민은행·보험대출', '농협7020', '나영국민', '주유·관리비·모임비·저축', '용돈·경조사·미용·청년도약·학자금'];
     eq('비우기: emptyCardGroups 9개 이름', C.emptyCardGroups().map(function (g) { return g.name; }), cardNames);
     ok('비우기: emptyCardGroups 항목 없음', C.emptyCardGroups().every(function (g) { return g.items.length === 0; }), C.emptyCardGroups());
+
+    var chiikawaKeep = C.sampleState();
+    chiikawaKeep.theme = 'chiikawa';
+    eq('비우기: 치이카와 테마도 유지', C.clearDataKeepCards(chiikawaKeep, '2026-12').theme, 'chiikawa');
+    eq('이번 달 새로 시작: 치이카와 테마도 유지', C.resetKeepFixedExpected(chiikawaKeep, '2026-12').theme, 'chiikawa');
 
     var withSettings = C.sampleState();
     withSettings.theme = 'pink';

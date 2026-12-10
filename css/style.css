@@ -1265,3 +1265,57 @@ button.sync-badge:hover { border-color: var(--line-strong); }
   .choice-actions { grid-template-columns: 1fr; }
   .cloud-form { padding: 9px 10px; }
 }
+
+body[data-theme="chiikawa"] {
+  --bg: #fff9f5;
+  --bg-grad: radial-gradient(1200px 540px at 14% -8%, #ffe7ee 0%, #fff6e5 45%, rgba(255, 249, 245, 0) 70%);
+  --surface: #ffffff;
+  --surface-2: #fffaf8;
+  --surface-3: #ffeff3;
+  --line: #f3dce2;
+  --line-strong: #e8c2cd;
+  --text: #4a3531;
+  --text-strong: #36221e;
+  --muted: #8a6d68;
+  --primary: #e87a90;
+  --primary-ink: #c85a72;
+  --primary-soft: #ffe8ee;
+  --primary-soft-2: #ffd6e0;
+  --accent: #f3a6b8;
+  --danger: #d64545;
+  --danger-soft: #fdeceb;
+  --warn: #d8951b;
+  --warn-soft: #fdf3e0;
+  --shadow: 0 10px 26px rgba(176, 102, 118, 0.10);
+  --c1: #e87a90; --c2: #f2b5c2; --c3: #f9d89c; --c4: #9ecae8;
+  --c5: #b8a9e8; --c6: #8ad9c2; --c7: #e89b78;
+}
+.theme-dot[data-value="chiikawa"] i { background: linear-gradient(135deg, #f3a6b8 50%, #f9e09c 50%); }
+.chiikawa-logo-img { display: none; width: 38px; height: 38px; object-fit: contain; }
+body[data-theme="chiikawa"] .logo svg { display: none; }
+body[data-theme="chiikawa"] .logo .chiikawa-logo-img { display: block; }
+body[data-theme="chiikawa"] .logo {
+  background: #fff3f6;
+  border: 1.5px solid #f4cfd9;
+  border-radius: 14px;
+  padding: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.chiikawa-peek {
+  display: none;
+  justify-content: center;
+  margin: 18px auto -12px;
+  pointer-events: none;
+}
+body[data-theme="chiikawa"] .chiikawa-peek { display: flex; }
+.chiikawa-peek img {
+  width: 240px;
+  max-width: 72vw;
+  height: auto;
+  filter: drop-shadow(0 4px 10px rgba(160, 100, 115, 0.12));
+}
+body[data-theme="chiikawa"] .card {
+  border-color: #f3dce2;
+}
