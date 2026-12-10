@@ -440,6 +440,15 @@
     var settings = Object.assign({}, s.settings || {});
     delete settings.cloud;
     delete settings.geminiKey;
+    /* 앱 잠금이 없던 시절(v1.6.3 이전)에 올린 클라우드 기록도 ‘잠금은 꺼짐’으로 보고
+       같은 내용인지 비교합니다 — 잠금을 추가했다는 이유로 다르다고 판단하지 않도록. */
+    var lock = settings.lock || {};
+    delete settings.lock;
+    settings.lock = {
+      enabled: !!lock.enabled && !!lock.pinHash,
+      pinHash: String(lock.pinHash || ''),
+      setAt: Number(lock.setAt) || 0
+    };
     return JSON.stringify({ theme: s.theme, settings: settings, months: s.months || {}, accounts: s.accounts || [] });
   }
 

@@ -150,6 +150,8 @@
       ollamaModel: 'qwen2.5vl:7b',
       defaultMethod: '국민카드',
       defaultSalary: 0,
+      /* 앱 잠금 — 4자리 숫자. 화면에 그대로 남기지 않도록 해시만 보관합니다. */
+      lock: { enabled: false, pinHash: '', setAt: 0 },
       cloud: defaultCloud()
     };
   }
@@ -230,6 +232,12 @@
       accounts: []
     };
     out.settings.cloud = normalizeCloudSettings(s.settings && s.settings.cloud);
+    var lk = out.settings.lock || {};
+    out.settings.lock = {
+      enabled: !!lk.enabled && !!lk.pinHash,
+      pinHash: String(lk.pinHash || ''),
+      setAt: num(lk.setAt)
+    };
     /* 예전에 저장된 구형 모델(또는 빈 값)은 최신 모델로 조용히 옮깁니다 */
     out.settings.geminiModel = normalizeGeminiModel(out.settings.geminiModel);
     var months = s.months || {};

@@ -287,6 +287,19 @@
     eq('테마: 새로 시작한 상태의 기본 테마는 민트', C.sampleState().theme, 'mint');
     eq('테마: 치이카와에서 민트로 되돌리기', C.normalizeState({ theme: 'mint' }).theme, 'mint');
 
+    /* 앱 잠금(v1.6.4): 기본은 꺼짐, 켠 값(해시)만 유지 */
+    eq('잠금: 새 상태의 기본값은 꺼짐', C.sampleState().settings.lock, { enabled: false, pinHash: '', setAt: 0 });
+    eq('잠금: 잠금 정보가 없던 예전 저장은 꺼짐', C.normalizeState({ theme: 'mint' }).settings.lock, { enabled: false, pinHash: '', setAt: 0 });
+    var lockNorm = C.normalizeState({ settings: { lock: { enabled: true, pinHash: 'pabc123', setAt: '1765000000000' } } });
+    eq('잠금: 켠 값·해시·설정 시각 유지',
+      [lockNorm.settings.lock.enabled, lockNorm.settings.lock.pinHash, lockNorm.settings.lock.setAt],
+      [true, 'pabc123', 1765000000000]);
+    eq('잠금: 다시 정규화해도 그대로', C.normalizeState(lockNorm).settings.lock, lockNorm.settings.lock);
+    eq('잠금: 해시 없이 켜진 값은 꺼짐으로', C.normalizeState({ settings: { lock: { enabled: true, pinHash: '' } } }).settings.lock.enabled, false);
+    eq('잠금: 저장 후 사용 기록·금액은 그대로',
+      C.normalizeState({ settings: { lock: { enabled: true, pinHash: 'pabc123' } }, months: { '2026-12': { salary: '5,000,000' } } }).months['2026-12'].salary,
+      5000000);
+
     var sample = C.sampleState();
     eq('샘플: 3개월', Object.keys(sample.months).length, 3);
     eq('샘플: 9개 고정지출 그룹', sample.months['2026-12'].fixedGroups.length, 9);
@@ -633,6 +646,14 @@
     eq('자동 병합: 직접 비교(manual)만 choose', [pm5.action, pm5.reason], ['choose', 'both-have-data']);
     var pm6 = CL.planMerge(st, CL.makeDoc(st, { now: 5000, deviceId: 'PC' }), { sample: C.sampleState(), localAt: 1000 });
     eq('자동 병합: 내용이 같으면 조용히 same', pm6.action, 'same');
+    /* 앱 잠금(v1.6.4): 잠금 정보가 없던 시절 올린 클라우드 기록도 같은 내용으로 판단 */
+    var oldDoc = CL.makeDoc(st, { now: 5000, deviceId: 'PC' });
+    delete oldDoc.state.settings.lock;
+    eq('자동 병합: 잠금 없는 예전 클라우드 기록도 same', CL.planMerge(st, oldDoc, { sample: C.sampleState() }).action, 'same');
+    var lockState = C.normalizeState(st);
+    lockState.settings.lock = { enabled: true, pinHash: 'pabc', setAt: 5000 };
+    eq('자동 병합: 잠금이 다르면 same 아님 → 최신 쪽으로',
+      CL.planMerge(lockState, oldDoc, { sample: C.sampleState(), localAt: 9000 }).action, 'upload');
     /* 앱이 화면을 그리려고 빈 달만 자동 생성한 상태(localChangedAt은 그대로) — 클라우드 최신을 받아야 함 */
     var autoMonth = {}
     autoMonth[C.todayStr().slice(0, 7)] = C.emptyMonth(C.todayStr().slice(0, 7), 0);

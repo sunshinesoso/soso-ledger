@@ -241,6 +241,7 @@
     buildTabs();
     bindGlobal();
     render();
+    initLock();
     registerSW();
     setupInstall();
     initCloud();
@@ -262,7 +263,7 @@
         toast('사진을 다시 골라 주세요', 3200);
       }, 320);
     }
-    if (ui.mode === 'quick') {
+    if (ui.mode === 'quick' && !lockView.mode) {
       var qa = document.getElementById('quickAmount');
       if (qa) setTimeout(function () { qa.focus({ preventScroll: true }); }, 120);
     }
@@ -1320,6 +1321,236 @@
     toast(counted + '줄을 ' + C.parseYM(next.ym).month + '월 가계부에 저장했습니다');
   }
 
+  /* ================================================================ 앱 잠금 (4자리 숫자)
+     앱을 열 때 가계부 본문을 덮는 숫자 잠금 화면입니다.
+     · 4자리 숫자는 settings.lock.pinHash 로만 보관해 화면에 다시 보여 주지 않습니다.
+     · 설정에서 켜고 끄거나 비밀번호를 바꿀 수 있습니다.
+     · 클라우드에 연결돼 있으면 설정과 함께 다른 기기에도 같은 4자리가 적용됩니다. */
+  var LOCK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<rect x="4" y="10.4" width="16" height="10.6" rx="3.2"></rect>' +
+    '<path d="M8 10.4V7.7a4 4 0 0 1 8 0v2.7"></path>' +
+    '<circle cx="12" cy="15.7" r="1.25" fill="currentColor" stroke="none"></circle></svg>';
+  var LOCK_AFTER_MS = 3 * 60 * 1000;      /* 다른 앱을 다녀온 뒤 3분이 지나면 다시 잠금 */
+  var lockView = { mode: null, digits: '', stage: 'first', firstHash: '', error: '', notice: '', busy: false };
+  var lockHiddenAt = 0;
+
+  function lockCfg() {
+    if (!state.settings.lock) state.settings.lock = { enabled: false, pinHash: '', setAt: 0 };
+    return state.settings.lock;
+  }
+  function lockOn() { var l = lockCfg(); return !!(l.enabled && l.pinHash); }
+  /* 화면·저장소에 4자리를 그대로 남기지 않기 위한 짧은 해시 — 어깨너머로 보는 것을 막는
+     생활용 잠금이라 암호화가 아니라 화면 가림이 목적입니다. */
+  function pinHash(pin) {
+    var h = 5381, s = 'soso-lock:' + pin;
+    for (var i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+    return 'p' + (h >>> 0).toString(36);
+  }
+
+  function lockHint() {
+    if (lockView.mode === 'set') return lockView.stage === 'first' ? '기억하기 쉬운 숫자로 정해 주세요' : '같은 숫자를 한 번 더 입력해 주세요';
+    return '숫자 키패드나 키보드로 입력할 수 있어요';
+  }
+
+  function lockScreenHTML() {
+    var setup = lockView.mode === 'set';
+    var n = lockView.digits.length;
+    var dots = '';
+    for (var i = 0; i < 4; i++) dots += '<span class="lock-dot' + (i < n ? ' on' : '') + '"></span>';
+    var title = setup ? '앱 잠금 설정' : '소소 가계부';
+    var sub = setup
+      ? (lockView.stage === 'first' ? '새 비밀번호 4자리를 입력하세요' : '확인을 위해 한 번 더 입력하세요')
+      : '비밀번호 4자리를 입력하세요';
+    var msg = lockView.error
+      ? '<p class="lock-msg err" id="lockMsg">' + esc(lockView.error) + '</p>'
+      : lockView.notice
+        ? '<p class="lock-msg notice" id="lockMsg">' + esc(lockView.notice) + '</p>'
+        : '<p class="lock-msg" id="lockMsg">' + lockHint() + '</p>';
+    var pad = ['1', '2', '3', '4', '5', '6', '7', '8', '9'].map(function (k) {
+      return '<button type="button" class="lock-key" data-action="lock-key" data-key="' + k + '">' + k + '</button>';
+    }).join('') +
+      '<button type="button" class="lock-key fn" data-action="lock-clear">지우기</button>' +
+      '<button type="button" class="lock-key" data-action="lock-key" data-key="0">0</button>' +
+      '<button type="button" class="lock-key fn" data-action="lock-del" aria-label="한 자리 지우기"><svg class="lock-del-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.2 5.5h9.3a2.5 2.5 0 0 1 2.5 2.5v8a2.5 2.5 0 0 1-2.5 2.5H9.2L3.4 12z"></path><path d="M12.4 9.6l4.8 4.8M17.2 9.6l-4.8 4.8"></path></svg></button>';
+    return '<div class="lock-screen' + (setup ? ' is-setup' : '') + '" role="dialog" aria-modal="true" aria-label="' + (setup ? '앱 잠금 설정' : '앱 잠금') + '">' +
+      (setup ? '<button type="button" class="lock-cancel" data-action="lock-cancel" aria-label="취소">✕</button>' : '') +
+      '<div class="lock-card">' +
+        '<div class="lock-mascot" aria-hidden="true"><img src="icons/chiikawa_mascot.png" alt=""></div>' +
+        '<div class="lock-icon" aria-hidden="true">' + LOCK_SVG + '</div>' +
+        '<h2>' + title + '</h2>' +
+        '<p class="lock-sub">' + sub + (setup ? ' <span class="tiny muted">' + (lockView.stage === 'first' ? '1/2' : '2/2') + '</span>' : '') + '</p>' +
+        '<div class="lock-dots" aria-label="' + n + '자리 입력됨">' + dots + '</div>' +
+        msg +
+        '<div class="lock-pad">' + pad + '</div>' +
+        (setup ? '' : '<button type="button" class="lock-forgot" data-action="lock-forgot">비밀번호를 잊으셨어요?</button>') +
+      '</div>' +
+    '</div>';
+  }
+
+  /* 점·안내 문구만 다시 칠합니다 — 키를 누를 때마다 화면 전체를 새로 그리지 않도록 */
+  function paintLock() {
+    var host = document.getElementById('lockRoot');
+    if (!host) return;
+    var n = lockView.digits.length;
+    Array.prototype.forEach.call(host.querySelectorAll('.lock-dot'), function (d, i) {
+      d.classList.toggle('on', i < n);
+    });
+    var box = host.querySelector('.lock-dots');
+    if (box) box.setAttribute('aria-label', n + '자리 입력됨');
+    var msg = host.querySelector('#lockMsg');
+    if (msg) {
+      msg.className = 'lock-msg' + (lockView.error ? ' err' : lockView.notice ? ' notice' : '');
+      msg.textContent = lockView.error || lockView.notice || lockHint();
+    }
+  }
+
+  function showLock(mode) {
+    var host = document.getElementById('lockRoot');
+    if (!host) return;
+    lockView = { mode: mode || 'unlock', digits: '', stage: 'first', firstHash: '', error: '', notice: '', busy: false };
+    host.classList.remove('is-out');
+    host.innerHTML = lockScreenHTML();
+    host.classList.add('on');
+    host.setAttribute('aria-hidden', 'false');
+    document.body.classList.add('locked');
+  }
+
+  function hideLock() {
+    var host = document.getElementById('lockRoot');
+    lockView = { mode: null, digits: '', stage: 'first', firstHash: '', error: '', notice: '', busy: false };
+    document.documentElement.classList.remove('lock-boot');
+    document.body.classList.remove('locked');
+    if (!host) return;
+    host.setAttribute('aria-hidden', 'true');
+    host.classList.add('is-out');
+    setTimeout(function () {
+      host.classList.remove('on', 'is-out');
+      host.innerHTML = '';
+    }, 240);
+  }
+
+  function lockPress(d) {
+    if (!lockView.mode || lockView.busy) return;
+    if (lockView.digits.length >= 4) lockView.digits = '';
+    lockView.digits += d;
+    lockView.error = '';
+    lockView.notice = '';
+    paintLock();
+    if (lockView.digits.length === 4) {
+      lockView.busy = true;
+      setTimeout(lockSubmit, 110);
+    }
+  }
+  function lockDelete() {
+    if (!lockView.mode || lockView.busy) return;
+    lockView.digits = lockView.digits.slice(0, -1);
+    lockView.error = '';
+    paintLock();
+  }
+  function lockClear() {
+    if (!lockView.mode || lockView.busy) return;
+    lockView.digits = '';
+    lockView.error = '';
+    paintLock();
+  }
+
+  function lockFail(msg) {
+    lockView.digits = '';
+    lockView.busy = false;
+    lockView.error = msg;
+    paintLock();
+    var card = document.querySelector('.lock-card');
+    if (card) {
+      card.classList.remove('shake');
+      void card.offsetWidth;
+      card.classList.add('shake');
+    }
+  }
+
+  function lockSubmit() {
+    var pin = lockView.digits;
+    if (pin.length !== 4) { lockView.busy = false; return; }
+
+    if (lockView.mode === 'unlock') {
+      if (pinHash(pin) === lockCfg().pinHash) {
+        hideLock();
+        render();
+      } else {
+        lockFail('비밀번호가 맞지 않아요. 다시 입력해 주세요.');
+      }
+      return;
+    }
+
+    /* 설정 — 새 비밀번호 1차 → 확인 2차 */
+    if (lockView.stage === 'first') {
+      lockView.firstHash = pinHash(pin);
+      lockView.stage = 'confirm';
+      lockView.digits = '';
+      lockView.busy = false;
+      document.getElementById('lockRoot').innerHTML = lockScreenHTML();
+      return;
+    }
+    if (pinHash(pin) === lockView.firstHash) {
+      var wasOn = lockOn();
+      lockCfg().enabled = true;
+      lockCfg().pinHash = lockView.firstHash;
+      lockCfg().setAt = Date.now();
+      persist();
+      hideLock();
+      if (document.getElementById('modalRoot').innerHTML) rerenderSettings();
+      toast(wasOn ? '비밀번호를 바꿨어요 · 다음부터 새 4자리를 입력합니다' : '앱 잠금을 켰어요 · 다음부터 앱을 열 때 4자리를 입력합니다', 4200);
+    } else {
+      lockView.stage = 'first';
+      lockView.firstHash = '';
+      lockView.digits = '';
+      lockView.busy = false;
+      document.getElementById('lockRoot').innerHTML = lockScreenHTML();
+      lockFail('두 번 입력한 숫자가 달라요. 처음부터 다시 정해 주세요.');
+    }
+  }
+
+  function handleLockKey(e) {
+    if (!lockView.mode) return;
+    if (/^[0-9]$/.test(e.key)) { e.preventDefault(); lockPress(e.key); return; }
+    if (e.key === 'Backspace') { e.preventDefault(); lockDelete(); return; }
+    if (e.key === 'Escape' && lockView.mode === 'set') { e.preventDefault(); hideLock(); return; }
+    if (e.key === 'Enter' && lockView.digits.length === 4) { e.preventDefault(); lockSubmit(); }
+  }
+
+  /* 설정 안의 ‘앱 잠금’ 영역 */
+  function lockSectionHTML() {
+    var on = lockOn();
+    var l = lockCfg();
+    return '<div class="settings-section" id="lockSection">' +
+      '<h3>🔒 앱 잠금 (4자리 숫자)</h3>' +
+      '<div class="lock-setting-row">' +
+        '<div class="lock-setting-text">' +
+          '<b>앱을 켤 때 비밀번호 입력</b>' +
+          '<p>켜 두면 앱을 열 때마다 4자리 숫자를 입력해야 가계부가 보입니다. 폰을 잠깐 빌려줄 때도 기록이 가려져요.</p>' +
+        '</div>' +
+        '<button type="button" class="switch" role="switch" aria-checked="' + on + '" aria-label="앱 잠금" data-action="lock-toggle"><span></span></button>' +
+      '</div>' +
+      (on
+        ? '<div class="lock-status"><span class="lock-status-dot" aria-hidden="true"></span>앱 잠금 켜짐 · 4자리 숫자' + (l.setAt ? ' · ' + fmtDateTime(l.setAt) + ' 설정' : '') + '</div>' +
+          '<div class="inline-actions">' +
+          '<button type="button" class="btn sm" data-action="lock-change">비밀번호 변경</button>' +
+          '<button type="button" class="btn sm ghost" data-action="lock-now">🔒 지금 잠그기</button>' +
+          '</div>'
+        : '<div class="inline-actions"><button type="button" class="btn primary" data-action="lock-change">잠금 켜기 (4자리 정하기)</button></div>') +
+      '<p class="tiny muted">비밀번호는 설정에 함께 저장돼 클라우드에 연결된 PC·폰에서 같은 4자리를 씁니다. 잊으면 다른 기기에서 새 번호로 바꿔 주세요.</p>' +
+      '</div>';
+  }
+
+  function initLock() {
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) { lockHiddenAt = Date.now(); return; }
+      var away = lockHiddenAt ? Date.now() - lockHiddenAt : 0;
+      lockHiddenAt = 0;
+      if (lockOn() && !lockView.mode && away > LOCK_AFTER_MS) showLock('unlock');
+    });
+    if (lockOn()) showLock('unlock');
+  }
+
   /* ---------------------------------------------------------------- 설정 */
   function openSettings() {
     var s = state.settings;
@@ -1337,6 +1568,7 @@
       '</div>' +
       '<p>새 달을 열면 이전 달 월급을 그대로 가져옵니다.</p></div>' +
 
+      lockSectionHTML() +
       cloudSectionHTML() +
       '<div class="settings-section"><h3>영수증 AI</h3>' +
       '<div class="field"><label>제공자</label><div class="seg">' +
@@ -1367,7 +1599,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.6.3 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.6.4 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }
@@ -2055,6 +2287,7 @@
     document.addEventListener('change', onChange);
     document.addEventListener('input', onInput);
     document.addEventListener('keydown', function (e) {
+      if (lockView.mode) { handleLockKey(e); return; }
       if (e.key === 'Escape' && document.getElementById('modalRoot').innerHTML) closeModal();
       if (e.key === 'Enter' && ui.mode === 'quick') {
         var t = e.target;
@@ -2155,6 +2388,32 @@
 
       case 'open-settings': openSettings(); break;
       case 'close-modal': closeModal(); break;
+
+      /* 앱 잠금 */
+      case 'lock-key': lockPress(el.getAttribute('data-key')); break;
+      case 'lock-del': lockDelete(); break;
+      case 'lock-clear': lockClear(); break;
+      case 'lock-cancel': hideLock(); break;
+      case 'lock-forgot': {
+        lockView.error = '';
+        lockView.notice = '잊었다면 클라우드에 연결된 다른 기기에서 설정 → 앱 잠금의 “비밀번호 변경”으로 새 번호를 정하면 이 기기에도 적용됩니다. 연결 전이라면 이 기기의 저장 데이터를 지워야 잠금이 풀립니다(기록도 함께 지워져요).';
+        paintLock();
+        break;
+      }
+      case 'lock-toggle': {
+        if (lockOn()) {
+          lockCfg().enabled = false;
+          lockCfg().pinHash = '';
+          persist();
+          rerenderSettings();
+          toast('앱 잠금을 껐어요');
+        } else {
+          showLock('set');
+        }
+        break;
+      }
+      case 'lock-change': showLock('set'); break;
+      case 'lock-now': showLock('unlock'); break;
       case 'backdrop': if (e.target === el) closeModal(); break;
 
       /* 빠른 지출 입력 */

@@ -14,6 +14,16 @@
 <meta name="apple-mobile-web-app-title" content="소소 가계부">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="stylesheet" href="css/style.css">
+<script>
+/* 앱 잠금이 켜져 있으면 첫 화면이 그려지기 전에 가계부 본문을 가려 둡니다.
+   (잠금 화면이 뜨기 전에 기록이 잠깐 비치는 것을 막는 용도) */
+try {
+  var __raw = localStorage.getItem('soso-ledger:data:v1');
+  var __d = __raw ? JSON.parse(__raw) : null;
+  var __lk = __d && __d.settings && __d.settings.lock;
+  if (__lk && __lk.enabled && __lk.pinHash) document.documentElement.className = 'lock-boot';
+} catch (e) { /* noop */ }
+</script>
 </head>
 <body data-theme="mint">
 <div class="app">
@@ -83,6 +93,7 @@
   <input id="quickReceiptFile" type="file" accept="image/*" hidden>
 </div>
 
+<div id="lockRoot" aria-hidden="true"></div>
 <div id="modalRoot"></div>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
