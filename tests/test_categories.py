@@ -277,6 +277,18 @@ def main():
               page.evaluate("document.activeElement && document.activeElement.id") == 'newExpenseCat',
               page.evaluate("document.activeElement && document.activeElement.id"))
         check('추가 뒤 입력칸은 비워짐', page.eval_on_selector('#newExpenseCat', 'e => e.value') == '')
+        # 스크롤을 내린 상태에서 추가해도 설정 모달 스크롤이 그대로인지
+        page.fill('#newExpenseCat', '반려장난감')
+        page.evaluate("document.querySelector('#modalRoot .modal').scrollTop = 220")
+        page.wait_for_timeout(150)
+        page.evaluate("document.getElementById('newExpenseCat').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}))")
+        page.wait_for_timeout(400)
+        scroll_top = page.evaluate("document.querySelector('#modalRoot .modal').scrollTop")
+        check('추가해도 설정 모달 스크롤 유지', abs(scroll_top - 220) <= 2, scroll_top)
+        check('스크롤 상태에서 추가된 카테고리', '반려장난감' in chip_groups(page)[0], chip_groups(page)[0])
+        page.click('[data-action="remove-expense-cat"][data-cat="반려장난감"]')
+        page.wait_for_timeout(300)
+        check('스크롤 시험용 카테고리 삭제', '반려장난감' not in chip_groups(page)[0])
         # Enter 키로도 추가
         page.fill('#newExpenseCat', '반려용품')
         page.press('#newExpenseCat', 'Enter')
