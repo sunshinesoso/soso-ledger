@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""소소 가계부 · 결제수단 목록 + 매달 고정지출 등록 화면 테스트 (v1.6.11)
+"""소소 가계부 · 결제수단 목록 + 매달 고정지출 등록 화면 테스트 (v1.6.16)
 
 실제 앱 화면(Playwright)으로 확인합니다.
   - 내역 입력의 결제 수단이 목록형 드롭다운([카드]/[통장]/현금)이고, 계좌 목록을 그대로 보여 줌
   - 목록에 없는 결제수단은 ‘직접 입력...’으로 저장·수정됨
   - 지출에서 ☑ 매달 나가는 고정지출에도 등록 → 그룹·매달 지출 일자·항목명이 열리고
-    이번 달 고정지출(예상·실지출)에 반영됨
+    이번 달 고정지출(예상·실지출)에 반영됨 — 일반 내역(m.txs)에는 남지 않아 이중 지출 없음(v1.6.16)
   - 이미 만들어 둔 다음 달에도 같은 그룹이면 들어가고, 새로 여는 다음 달은 지출 일자와 함께 이어짐
   - 고정지출 탭 이름 옆 ‘매월 12일’ 배지, 항목 수정 모달에서 ‘매달 지출 일자’ 변경(말일)
   - 수입·이체에서는 고정지출 칸이 숨겨짐, 폰(390px)에서도 동작
+  - 월별 표의 고정지출 행: 카테고리 열 = 실제 카테고리, 내용 열 항목명 옆 = ‘고정지출’ 배지,
+    카테고리 필터(통신/고정지출)가 일반 지출과 고정지출을 함께/고정지출만 보여 줌 (v1.6.16)
 
 클라우드는 끈 상태로 돌리므로 실제 Firestore 문서는 건드리지 않습니다.
 실행: python3 tests/test_tx_fixed.py
@@ -143,6 +145,25 @@ def stored(page):
     return page.evaluate("JSON.parse(localStorage.getItem('%s') || 'null')" % DATA_KEY)
 
 
+def total_expense(ym_state):
+    """그 달 총 지출 = 고정지출 실지출 합 + 일반 지출 합 (core.js monthSummary 와 같은 식)"""
+    fixed = 0
+    for g in (ym_state.get('fixedGroups') or []):
+        for it in (g.get('items') or []):
+            try:
+                fixed += int(it.get('actual') or 0)
+            except (TypeError, ValueError):
+                pass
+    var = 0
+    for t in (ym_state.get('txs') or []):
+        if t.get('type') == 'expense':
+            try:
+                var += int(t.get('amount') or 0)
+            except (TypeError, ValueError):
+                pass
+    return fixed + var
+
+
 def month(page, ym):
     st = stored(page) or {}
     return (st.get('months') or {}).get(ym) or {}
@@ -231,9 +252,11 @@ def main():
         page.click('#modalRoot [data-action="tx-save"]')
         page.wait_for_timeout(500)
         check('저장 토스트에 고정지출 안내', '고정지출' in toast_text(page), toast_text(page))
-        tx = (month(page, '2026-12').get('txs') or [{}])[-1]
-        check('내역 결제수단 = 신한카드', tx.get('method') == '신한카드', tx.get('method'))
-        check('내역 금액 17,000', tx.get('amount') == 17000, tx.get('amount'))
+        dec_txs = month(page, '2026-12').get('txs') or []
+        check('고정지출로 등록한 지출은 일반 내역(m.txs)에 남지 않음',
+              not [t for t in dec_txs if t.get('memo') == '넷플릭스'], dec_txs)
+        check('그 달 총 지출은 1배(17,000)', total_expense(month(page, '2026-12')) == 17000,
+              total_expense(month(page, '2026-12')))
         nf = [it for it in fixed_items(page) if it['name'] == '넷플릭스']
         nf_group = [g['name'] for g in (month(page, '2026-12').get('fixedGroups') or [])
                     if any(it['name'] == '넷플릭스' for it in g.get('items') or [])]
@@ -253,6 +276,50 @@ def main():
         check('1월의 기존 그룹은 그대로', any(g['name'] == '구독·통신' for g in (month(page, '2027-01').get('fixedGroups') or [])))
         check('1월 넷플릭스 실지출은 0', bool(jan_nf) and jan_nf[0]['actual'] == 0, jan_nf)
         check('1월 넷플릭스 지출 일자 12', bool(jan_nf) and jan_nf[0]['day'] == 12, jan_nf)
+
+        # ---------------------------------------------------------- 표의 카테고리·고정지출 배지 위치 (v1.6.16)
+        open_tx_modal(page)
+        page.fill('#txAmount', '12000')
+        page.fill('#txMemo', '휴대폰 케이스')
+        page.select_option('#txCat', '통신')
+        page.select_option('#txMethodSelect', '현금')
+        page.click('#modalRoot [data-action="tx-save"]')
+        page.wait_for_timeout(450)
+
+        page.click('[data-action="toggle-fixed"]')   # 기본은 고정지출 행을 접어 두므로 펼쳐서 봅니다
+        page.wait_for_timeout(300)
+        nf_row = page.locator('#txBody tr', has_text='넷플릭스').first
+        nf_cat = nf_row.locator('.chip').first.inner_text().strip()
+        check('고정지출 행 카테고리 열 = 실제 카테고리(통신)', nf_cat == '통신', nf_cat)
+        nf_badge = nf_row.locator('.badge-fixed').inner_text().strip()
+        check('고정지출 행 내용 열 = 항목명 옆 고정지출 배지', nf_badge == '고정지출', nf_badge)
+        check('카테고리 열에 예전 고정지출 칩은 없음', nf_row.locator('.chip.cat-고정지출').count() == 0,
+              nf_row.locator('.chip.cat-고정지출').count())
+        check('고정지출 행은 tr-fixed 로 표시', 'tr-fixed' in (nf_row.get_attribute('class') or ''),
+              nf_row.get_attribute('class'))
+        var_row = page.locator('#txBody tr', has_text='휴대폰 케이스').first
+        check('일반 지출 행에는 고정지출 배지 없음', var_row.locator('.badge-fixed').count() == 0,
+              var_row.inner_text())
+        check('일반 지출 행 카테고리도 통신', var_row.locator('.chip').first.inner_text().strip() == '통신')
+
+        page.click('[data-action="toggle-fixed"]')
+        page.wait_for_timeout(250)
+        page.select_option('[data-action="filter-cat"]', '통신')
+        page.wait_for_timeout(350)
+        texts = page.evaluate("Array.from(document.querySelectorAll('#txBody tr')).map(function(r){return r.innerText;})")
+        check('카테고리 필터 통신 = 일반 지출 + 고정지출 함께',
+              len(texts) == 2 and any('휴대폰 케이스' in t for t in texts) and any('넷플릭스' in t for t in texts),
+              texts)
+        page.select_option('[data-action="filter-cat"]', '고정지출')
+        page.wait_for_timeout(350)
+        texts = page.evaluate("Array.from(document.querySelectorAll('#txBody tr')).map(function(r){return r.innerText;})")
+        check('카테고리 필터 고정지출 = 고정지출 행만',
+              len(texts) == 1 and '넷플릭스' in texts[0] and all('휴대폰 케이스' not in t for t in texts), texts)
+        check('고정지출 행마다 고정지출 배지', page.locator('#txBody tr .badge-fixed').count() == 1,
+              page.locator('#txBody tr .badge-fixed').count())
+        shots.append(shot(page, 'soso-tx-fixed-table.png'))
+        page.select_option('[data-action="filter-cat"]', 'all')
+        page.wait_for_timeout(350)
 
         # ---------------------------------------------------------- 고정지출 탭 배지
         open_tab(page, 'fixed')
@@ -372,8 +439,11 @@ def main():
         m_items = fixed_items(page)
         sub = [it for it in m_items if it['name'] == '정기 구독']
         check('모바일: 고정지출에도 등록됨', bool(sub) and sub[0]['actual'] == 12000 and sub[0]['day'] == 12, sub)
-        tx = (month(page, '2026-12').get('txs') or [{}])[-1]
-        check('모바일: 통장 결제수단으로 저장', tx.get('method') == '생활비 통장', tx.get('method'))
+        check('모바일: 일반 내역에는 남지 않음',
+              not [t for t in (month(page, '2026-12').get('txs') or []) if t.get('memo') == '정기 구독'],
+              month(page, '2026-12').get('txs'))
+        check('모바일: 고정지출 항목 결제수단 생활비 통장',
+              bool(sub) and sub[0].get('method') == '생활비 통장', sub)
         check('콘솔·페이지 오류 없음(모바일)', not errors, errors[:3])
         ctx.close()
 

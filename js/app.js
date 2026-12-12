@@ -535,7 +535,8 @@
     var f = ui.filter;
     var q = (f.q || '').trim().toLowerCase();
     rows = rows.filter(function (r) {
-      if (f.hideFixed && f.type === 'all' && r.kind === 'fixed') return false;
+      /* 고정지출 접기는 ‘전체 카테고리’일 때만 — 카테고리를 골랐으면 그 카테고리의 일반 지출·고정지출을 함께 보여 줍니다(v1.6.16) */
+      if (f.hideFixed && f.type === 'all' && f.cat === 'all' && r.kind === 'fixed') return false;
       if (f.type === 'income' && r.type !== 'income') return false;
       if (f.type === 'expense' && r.type !== 'expense') return false;
       if (f.type === 'transfer' && r.type !== 'transfer') return false;
@@ -585,10 +586,11 @@
           '<td class="act-cell">' + actions + '</td>' +
           '</tr>';
       }
-      return '<tr>' +
+      /* v1.6.16 — 고정지출 행은 카테고리 열에 실제 카테고리(주거·공과금·구독…)를, 내용 열 항목명 옆에 ‘고정지출’ 배지를 붙입니다 */
+      return '<tr' + (r.kind === 'fixed' ? ' class="tr-fixed"' : '') + '>' +
         '<td class="date-cell tiny muted">' + esc(dateLabel) + '</td>' +
-        '<td>' + categoryChip(r.kind === 'fixed' && r.category !== '저축' ? '고정지출' : r.category) + '</td>' +
-        '<td class="memo-cell">' + esc(r.memo || '–') + (r.kind === 'fixed' ? '<span class="badge-fixed">' + esc(r.group) + '</span>' : '') + instBadge + incomeNote + '</td>' +
+        '<td>' + categoryChip(r.category || '기타') + '</td>' +
+        '<td class="memo-cell">' + esc(r.memo || '–') + (r.kind === 'fixed' ? '<span class="badge-fixed">고정지출</span>' : '') + instBadge + incomeNote + '</td>' +
         '<td class="tiny muted">' + esc(r.method || '–') + '</td>' +
         '<td class="num ' + (isIncome ? 'pos' : 'neg') + '">' + amt + '</td>' +
         '<td class="act-cell">' + actions + '</td>' +
@@ -1603,7 +1605,7 @@
       '<div class="field"><label for="txFixedName">고정지출 항목명</label>' +
       '<input id="txFixedName" type="text" data-action="tx-fixed-name" value="' + esc(memoVal || '') + '" placeholder="예: 넷플릭스"></div>' +
       '</div>' +
-      '<div class="tx-hint">위에서 고른 카테고리가 그대로 고정지출 카테고리(그룹)가 돼요. 입력한 달에는 실지출까지 반영되고, 그 뒤 달에도 지출 일자와 함께 이어집니다.</div>' +
+      '<div class="tx-hint">일반 지출과 겹치지 않게 <b>고정지출로만</b> 들어가요. 위에서 고른 카테고리가 그대로 고정지출 카테고리(그룹)가 되고, 입력한 달에는 실지출까지 반영되며, 그 뒤 달에도 지출 일자와 함께 이어집니다.</div>' +
       '</div></div>';
   }
 
@@ -1938,8 +1940,21 @@
         category: category
       };
     }
+    /* 한 건짜리 지출을 고정지출로 보내면 일반 지출(m.txs)에는 담지 않고 고정지출에만 넣습니다.
+       둘 다 담기면 같은 지출이 그 달에 두 번 잡혀 합계가 2배가 되던 문제(v1.6.16).
+       할부(months > 1)는 회차별 내역을 그대로 담고 예전처럼 고정지출에도 함께 넣습니다. */
+    var fixedOnly = !!(fixedOpt && months === 1);
 
-    if (id) {
+    if (fixedOnly) {
+      /* 기존 내역을 고정지출로 옮기는 경우 — 일반 지출에 남겨 두면 같은 지출이 두 번 잡힙니다 */
+      if (id) {
+        Object.keys(state.months).forEach(function (k) {
+          var mm = state.months[k];
+          if (!mm || !Array.isArray(mm.txs)) return;
+          mm.txs = mm.txs.filter(function (t) { return !t || t.id !== id; });
+        });
+      }
+    } else if (id) {
       updateTx(id, patch);
     } else if (months > 1) {
       var split = addExpenseSplit({ ym: date.slice(0, 7), date: date, category: category, memo: memo, amount: amount, method: method, months: months });
@@ -1950,7 +1965,8 @@
     if (fixedOpt) {
       /* 11월 날짜로 입력해도 그 달이 먼저 열려 있어야 고정지출이 들어갑니다 */
       ensureMonth(fixedOpt.ym);
-      fixedInfo = C.registerFixedFromTx(state.months, fixedOpt);
+      /* 옮기는(수정) 경우에는 같은 항목의 실지출도 방금 고친 금액으로 맞춥니다 */
+      fixedInfo = C.registerFixedFromTx(state.months, Object.assign({ forceActual: !!id }, fixedOpt));
     }
     var fixedNote = fixedInfo ? ' · 고정지출 “' + fixedInfo.group + '”에도 넣었어요' : '';
     ui.ym = date.slice(0, 7);
@@ -1958,6 +1974,12 @@
     closeModal();
     render();
     var incomeAcc = (type === 'income' && toAcc) ? accountName(toAcc) : '';
+    if (fixedOnly && fixedInfo) {
+      toast(id
+        ? '고정지출 “' + fixedInfo.group + '”으로 옮겼어요 — 일반 지출에서는 뺐어요'
+        : '고정지출 “' + fixedInfo.group + '”에 등록했어요', 3000);
+      return;
+    }
     if (id) toast((incomeAcc ? '내역을 수정했어요 — ' + incomeAcc + ' 잔액에 반영했습니다' : '내역을 수정했습니다') + fixedNote);
     else if (months > 1) {
       var first = C.instAmounts(amount, months)[0];
@@ -2753,7 +2775,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.6.15 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.6.16 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }

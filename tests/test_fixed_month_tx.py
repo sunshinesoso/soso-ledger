@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""소소 가계부 · 내역 입력(다른 달 날짜) → 고정지출 반영 테스트 (v1.6.14)
+"""소소 가계부 · 내역 입력(다른 달 날짜) → 고정지출 반영 테스트 (v1.6.16)
 
 실제 앱 화면(Playwright)으로 확인합니다.
   - 12월 화면에서 11월 날짜로 지출을 입력하며 ‘매달 나가는 고정지출에도 등록’을 체크하면
-    · 거래 내역이 입력한 11월에 들어가고(12월로 새지 않음)
+    · 그 지출이 일반 내역(m.txs)에는 남지 않고(이중 지출 없음, v1.6.16)
     · 11월 고정지출에 그 카테고리 그룹(통신)이 만들어지며 실지출까지 반영됨
     · 이미 열려 있던 12월 고정지출에도 같은 그룹이 없으면 만들어 예상만 들어감(빠지지 않음)
+  - 기존 11월 내역을 수정하며 체크하면 그 내역이 m.txs에서 빠져 고정지출로 옮겨지고
+    그 달 총 지출은 그대로(1배) 유지됨
   - 고정지출 화면에서 11월 → 12월로 넘겨도 두 달 모두에 넷플릭스가 보임
   - 내역 입력의 ‘고정지출 그룹·새 그룹 이름’ 칸은 없고 카테고리 하나로만 이어짐
 
@@ -151,6 +153,35 @@ def toast_text(page):
     return page.evaluate("document.querySelector('#toast').textContent || ''")
 
 
+def total_expense(ym_state):
+    """그 달 총 지출 = 고정지출 실지출 합 + 일반 지출 합 (core.js monthSummary 와 같은 식)"""
+    fixed = 0
+    for g in (ym_state.get('fixedGroups') or []):
+        for it in (g.get('items') or []):
+            try:
+                fixed += int(it.get('actual') or 0)
+            except (TypeError, ValueError):
+                pass
+    var = 0
+    for t in (ym_state.get('txs') or []):
+        if t.get('type') == 'expense':
+            try:
+                var += int(t.get('amount') or 0)
+            except (TypeError, ValueError):
+                pass
+    return fixed + var
+
+
+def kpi_expense(page):
+    """이번 달 총 지출 KPI — [값, '고정 … + 변동 …']"""
+    return page.evaluate("""(() => {
+      const k = Array.from(document.querySelectorAll('.kpi'))
+        .find(e => (e.querySelector('.kpi-label') || {}).textContent && e.querySelector('.kpi-label').textContent.indexOf('총 지출') >= 0);
+      if (!k) return null;
+      return [k.querySelector('.kpi-value').textContent.trim(), k.querySelector('.kpi-sub').textContent.trim()];
+    })()""")
+
+
 def shot(page, name, full=False):
     path = os.path.join(DOWNLOADS, name)
     page.screenshot(path=path, full_page=full)
@@ -194,9 +225,86 @@ def main():
         dec = month(page, '2026-12')
         check('11월 달이 만들어짐', bool(nov.get('ym')), nov.get('ym'))
         nov_tx = [t for t in (nov.get('txs') or []) if t.get('memo') == '넷플릭스']
-        check('거래 내역이 입력한 11월에 들어감', len(nov_tx) == 1 and nov_tx[0].get('date') == '2026-11-25', nov.get('txs'))
-        check('12월 거래 내역에는 들어가지 않음', not [t for t in (dec.get('txs') or []) if t.get('memo') == '넷플릭스'],
+        check('고정지출로 등록한 지출은 일반 내역(m.txs)에 남지 않음', len(nov_tx) == 0, nov.get('txs'))
+        check('12월 거래 내역에도 들어가지 않음', not [t for t in (dec.get('txs') or []) if t.get('memo') == '넷플릭스'],
               dec.get('txs'))
+        check('그 달 총 지출이 1배(17,000)', total_expense(nov) == 17000, total_expense(nov))
+        kpi = kpi_expense(page)
+        check('화면 이번 달 총 지출도 17,000원 · 고정 17,000 + 변동 0',
+              bool(kpi) and '17,000' in kpi[0] and '변동 0' in kpi[1], kpi)
+        page.click('[data-action="toggle-fixed"]')   # 고정지출 행까지 펼쳐서 봅니다
+        page.wait_for_timeout(300)
+        check('표에 고정지출 한 줄로만(이중 없음)', page.locator('#txBody tr', has_text='넷플릭스').count() == 1,
+              page.locator('#txBody tr', has_text='넷플릭스').count())
+        check('표 합계도 17,000 한 번', '17,000' in page.locator('#txBody').inner_text(), page.locator('#txBody').inner_text())
+        page.click('[data-action="toggle-fixed"]')
+        page.wait_for_timeout(250)
+
+        # ---------------------------------------------------------- 기존 11월 내역을 수정하며 고정지출 체크
+        page.click('#view [data-action="add-tx"]')
+        page.wait_for_timeout(350)
+        page.fill('#txDate', '2026-11-05')
+        page.fill('#txAmount', '7900')
+        page.fill('#txMemo', '왓챠 구독')
+        page.select_option('#txCat', '구독')
+        page.select_option('#txMethodSelect', '신한카드')
+        page.click('#modalRoot [data-action="tx-save"]')
+        page.wait_for_timeout(500)
+        nov = month(page, '2026-11')
+        var_row = [t for t in (nov.get('txs') or []) if t.get('memo') == '왓챠 구독']
+        check('체크하지 않은 지출은 예전처럼 일반 내역으로 들어감', len(var_row) == 1, nov.get('txs'))
+        check('합계 = 고정 17,000 + 변동 7,900', total_expense(nov) == 24900, total_expense(nov))
+        check('표에 일반 지출로 한 줄', page.locator('#view tr:has-text("왓챠 구독")').count() == 1,
+              page.locator('#view tr:has-text("왓챠 구독")').count())
+
+        page.locator('#view tr:has-text("왓챠 구독") [data-action="edit-tx"]').first.click()
+        page.wait_for_timeout(400)
+        check('수정 모달이 열림', page.locator('#txAmount').count() == 1)
+        check('수정 모드에서는 고정지출 체크가 꺼져 있음', not page.locator('#txFixed').is_checked())
+        page.check('#txFixed')
+        page.wait_for_timeout(250)
+        page.select_option('#txFixedDay', '5')
+        page.fill('#txFixedName', '왓챠 구독')
+        page.click('#modalRoot [data-action="tx-save"]')
+        page.wait_for_timeout(600)
+
+        nov = month(page, '2026-11')
+        check('수정하며 체크하면 일반 내역에서 빠짐',
+              not [t for t in (nov.get('txs') or []) if t.get('memo') == '왓챠 구독'], nov.get('txs'))
+        moved = group_of(page, '2026-11', '왓챠 구독')
+        check('고정지출 구독 그룹으로 옮겨짐', [x[0] for x in moved] == ['구독'], moved)
+        check('옮긴 항목 예상·실지출 7,900 · 지출 일자 5일',
+              bool(moved) and [moved[0][1].get('expected'), moved[0][1].get('actual'), moved[0][1].get('day')]
+              == [7900, 7900, 5], moved)
+        check('옮겨도 그 달 총 지출은 그대로(1배 유지)', total_expense(nov) == 24900, total_expense(nov))
+        kpi = kpi_expense(page)
+        check('화면 총 지출도 그대로 24,900원 · 고정 24,900 + 변동 0',
+              bool(kpi) and '24,900' in kpi[0] and '변동 0' in kpi[1], kpi)
+        page.click('[data-action="toggle-fixed"]')
+        page.wait_for_timeout(300)
+        check('표에는 고정지출 한 줄로만', page.locator('#txBody tr', has_text='왓챠 구독').count() == 1,
+              page.locator('#txBody tr', has_text='왓챠 구독').count())
+        moved_row = page.locator('#txBody tr', has_text='왓챠 구독').first
+        moved_cat = moved_row.locator('.chip').first.inner_text().strip()
+        check('고정지출 행 카테고리 열 = 실제 카테고리(구독)', moved_cat == '구독', moved_cat)
+        moved_badge = moved_row.locator('.badge-fixed').inner_text().strip()
+        check('고정지출 행 내용 열 = 고정지출 배지', moved_badge == '고정지출', moved_badge)
+        nf11 = page.locator('#txBody tr', has_text='넷플릭스').first
+        check('신규 등록한 고정지출도 카테고리 열 = 통신',
+              nf11.locator('.chip').first.inner_text().strip() == '통신',
+              nf11.locator('.chip').first.inner_text())
+        page.click('[data-action="toggle-fixed"]')   # 다시 접어 둔 상태에서도
+        page.wait_for_timeout(250)
+        check('접어 두면 표에 고정지출 행은 숨김', page.locator('#txBody tr', has_text='왓챠 구독').count() == 0,
+              page.locator('#txBody tr').count())
+        page.select_option('[data-action="filter-cat"]', '구독')   # 카테고리를 고르면 그 카테고리 고정지출도 함께
+        page.wait_for_timeout(350)
+        texts = page.evaluate("Array.from(document.querySelectorAll('#txBody tr')).map(function(r){return r.innerText;})")
+        check('카테고리 필터 구독 = 그 카테고리 고정지출 행', len(texts) == 1 and '왓챠 구독' in texts[0], texts)
+        page.select_option('[data-action="filter-cat"]', 'all')
+        page.wait_for_timeout(300)
+        check('옮겼다는 토스트', '옮겼어요' in toast_text(page), toast_text(page))
+        shots.append(shot(page, 'soso-fixed-month-moved.png'))
         nov_hit = group_of(page, '2026-11', '넷플릭스')
         check('11월 고정지출에 통신 그룹으로 들어감', [x[0] for x in nov_hit] == ['통신'], nov_hit)
         check('11월 고정지출 예상·실지출 17,000',

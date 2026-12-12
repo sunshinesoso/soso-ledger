@@ -1380,7 +1380,8 @@
       if (it) {
         if (isCurrent) {
           if (!num(it.expected)) it.expected = amount;
-          if (!num(it.actual)) it.actual = amount;
+          /* forceActual — 이미 있던 항목의 실지출도 이번 금액으로 맞춥니다(내역을 고쳐서 옮길 때) */
+          if (!num(it.actual) || o.forceActual) it.actual = amount;
           if (day) it.day = day;
           if (method) it.method = method;
           if (!it.category) it.category = category;
