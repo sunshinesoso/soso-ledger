@@ -440,6 +440,11 @@
     var settings = Object.assign({}, s.settings || {});
     delete settings.cloud;
     delete settings.geminiKey;
+    /* 카테고리 관리(v1.6.15) 이전에 올린 클라우드 기록에는 카테고리 목록이 없습니다.
+       그때는 기본 목록(구독 포함)을 쓰던 것과 같은 상태라, 없으면 기본 목록으로 보고 비교합니다.
+       사용자가 카테고리를 추가·삭제하면 그때부터 값이 달라져 정상적으로 다른 기록이 됩니다. */
+    settings.expenseCategories = normalizedCategoryList(settings.expenseCategories, defaultCategories('expense'));
+    settings.incomeCategories = normalizedCategoryList(settings.incomeCategories, defaultCategories('income'));
     /* 앱 잠금이 없던 시절(v1.6.3 이전)에 올린 클라우드 기록도 ‘잠금은 꺼짐’으로 보고
        같은 내용인지 비교합니다 — 잠금을 추가했다는 이유로 다르다고 판단하지 않도록. */
     var lock = settings.lock || {};
@@ -491,6 +496,33 @@
   }
 
   function sameData(a, b) { return comparable(a) === comparable(b); }
+
+  /* 카테고리 목록 비교용 — 앱이 없던 시점의 기본 목록(core.js 와 같은 값) */
+  var FALLBACK_EXPENSE_CATEGORIES = [
+    '식비', '생필품', '교통', '주거·공과금', '통신', '교육', '의료',
+    '보험', '여가', '의류·미용', '경조사', '자녀', '저축', '구독', '기타'
+  ];
+  var FALLBACK_INCOME_CATEGORIES = ['급여', '부수입', '이자', '기타수입'];
+
+  function defaultCategories(kind) {
+    var core = root.SosoCore;
+    if (kind === 'income') {
+      return (core && core.defaultIncomeCategories) ? core.defaultIncomeCategories() : FALLBACK_INCOME_CATEGORIES.slice();
+    }
+    return (core && core.defaultExpenseCategories) ? core.defaultExpenseCategories() : FALLBACK_EXPENSE_CATEGORIES.slice();
+  }
+
+  /* 이름을 다듬고 중복을 빼 비교합니다. 값이 비어 있으면 기본 목록으로 봅니다. */
+  function normalizedCategoryList(raw, fallback) {
+    if (!Array.isArray(raw) || !raw.length) return fallback.slice();
+    var out = [];
+    raw.forEach(function (v) {
+      var n = String(v == null ? '' : v).replace(/[<>"'`\\]/g, '').replace(/\s+/g, ' ').trim();
+      if (!n || out.indexOf(n) >= 0) return;
+      out.push(n);
+    });
+    return out.length ? out : fallback.slice();
+  }
 
   /* 아직 아무것도 건드리지 않은 예시 데이터인지 (폰을 처음 열었을 때) */
   function looksUntouchedSample(state, sample) {

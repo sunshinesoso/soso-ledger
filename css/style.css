@@ -1786,6 +1786,44 @@ body[data-theme="chiikawa"] .lock-key.fn { background: #fff5f7; color: #a9848d; 
 .billing-add select { flex: 0 1 104px; min-width: 84px; }
 .billing-add .btn { flex: 0 0 auto; }
 
+/* 설정 · 카테고리 관리 (v1.6.15) */
+.cat-group { display: flex; flex-direction: column; gap: 8px; max-width: 620px; }
+.cat-group + .cat-group { padding-top: 10px; border-top: 1px dashed var(--line); }
+.cat-label { font-size: 12px; font-weight: 700; color: var(--text-strong); letter-spacing: -.2px; }
+.cat-chips { display: flex; flex-wrap: wrap; gap: 7px; }
+.cat-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 5px 6px 5px 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12.5px; line-height: 1.2; letter-spacing: -.2px;
+  white-space: nowrap;
+}
+/* 지울 수 없는 마지막 기본 카테고리(기타·기타수입) */
+.cat-chip.locked { padding-right: 11px; background: var(--surface-3); border-color: transparent; color: var(--muted); }
+.cat-del {
+  width: 17px; height: 17px; padding: 0; border: 0; border-radius: 50%;
+  background: transparent; color: var(--muted);
+  font-size: 12px; line-height: 1; cursor: pointer;
+}
+.cat-del:hover { background: var(--danger-soft); color: var(--danger); }
+.cat-add { display: flex; gap: 8px; padding-top: 2px; }
+.cat-add input {
+  flex: 1 1 auto; min-width: 0;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 9px;
+  padding: 8px 9px;
+  font-size: 12.5px;
+}
+.cat-add input:focus { outline: 2px solid var(--primary-soft-2); border-color: var(--primary); background: #fff; }
+.cat-add .btn { flex: 0 0 auto; }
+.chip.cat-구독 { background: #e3f5f7; color: #1d6b74; }
+.chip.cat-자녀 { background: #fff1e4; color: #94591f; }
+.chip.cat-기타 { background: #eef0f3; color: #5c6470; }
+
 .badge-inst {
   display: inline-block;
   margin-left: 5px;
@@ -1827,6 +1865,8 @@ body[data-theme="chiikawa"] .lock-key.fn { background: #fff5f7; color: #a9848d; 
   .billing-state { min-width: 40px; font-size: 10.5px; }
   .billing-row { gap: 6px; }
   .billing-add { gap: 6px; }
+  .cat-add { gap: 6px; }
+  .cat-add input { font-size: 13px; }
   .billing-add input { flex: 1 1 100%; }
   .billing-add select { flex: 1 1 96px; min-width: 84px; }
   .billing-add .btn { flex: 0 0 auto; padding: 8px 12px; }

@@ -424,6 +424,16 @@
       var cloudNoTo = JSON.parse(JSON.stringify(cloudA));
       delete cloudNoTo.months['2026-12'].txs[0].to;
       ok('수입: 통장 미지정 기록과도 구분', root.SosoCloud.comparable(cloudA) !== root.SosoCloud.comparable(cloudNoTo));
+
+      /* 카테고리 관리(v1.6.15) 이전에 올린 기록은 카테고리 목록이 없습니다 — 기본 목록으로 보고 같은 내용이라야 합니다 */
+      var cloudCat = C.normalizeState({ settings: { geminiKey: '' }, months: {}, accounts: [] });
+      var cloudOld = JSON.parse(JSON.stringify(cloudCat));
+      delete cloudOld.settings.expenseCategories;
+      delete cloudOld.settings.incomeCategories;
+      ok('동기화: 카테고리 목록이 없던 기록과 기본 목록은 같은 내용', root.SosoCloud.sameData(cloudOld, cloudCat));
+      var cloudDeleted = JSON.parse(JSON.stringify(cloudCat));
+      cloudDeleted.settings.expenseCategories = ['식비', '기타'];
+      ok('동기화: 카테고리를 지우면 다른 기록', root.SosoCloud.comparable(cloudDeleted) !== root.SosoCloud.comparable(cloudCat));
     }
 
     /* ---------------------------------------------------- 지난달 고정지출 복사 */
@@ -570,6 +580,72 @@
     eq('빠른 입력: 칩 라벨→카테고리(카페·간식=식비)', C.quickCategory('카페·간식').category, '식비');
     eq('빠른 입력: 칩 라벨→카테고리(아이들=자녀)', C.quickCategory('아이들').category, '자녀');
     eq('빠른 입력: 모르는 라벨은 식비', C.quickCategory('없는칩').category, '식비');
+    eq('빠른 입력: 칩 이름으로 프리셋 찾기', C.quickPresetFor('아이들').category, '자녀');
+    eq('빠른 입력: 카테고리 이름은 프리셋 아님', C.quickPresetFor('구독'), null);
+
+    /* ---------------------------------------------------- 카테고리 관리 (v1.6.15) */
+    eq('카테고리 기본: 지출 15개', C.EXPENSE_CATEGORIES.length, 15);
+    ok('카테고리 기본: 구독 포함', C.EXPENSE_CATEGORIES.indexOf('구독') >= 0);
+    eq('카테고리 기본: 구독은 저축 뒤·기타 앞', C.EXPENSE_CATEGORIES.slice(-3), ['저축', '구독', '기타']);
+    eq('카테고리 기본: 수입 4개(기타수입 마지막)', C.INCOME_CATEGORIES, ['급여', '부수입', '이자', '기타수입']);
+
+    var legacyState = C.normalizeState({ settings: { geminiKey: '' }, months: {}, accounts: [] });
+    eq('예전 기록: 카테고리 필드가 없으면 기본 목록(구독 포함)', legacyState.settings.expenseCategories, C.EXPENSE_CATEGORIES);
+    eq('예전 기록: 수입도 기본 목록', legacyState.settings.incomeCategories, C.INCOME_CATEGORIES);
+    var noSubState = C.normalizeState({ settings: { expenseCategories: ['식비', '생필품', '기타'] }, months: {} });
+    eq('지운 구독은 다시 넣지 않음', noSubState.settings.expenseCategories, ['식비', '생필품', '기타']);
+    eq('기타는 늘 마지막으로 정리',
+      C.normalizeState({ settings: { expenseCategories: ['기타', '식비'] }, months: {} }).settings.expenseCategories,
+      ['식비', '기타']);
+    eq('카테고리 목록: 중복·예약 이름 제거',
+      C.normalizeCategoryList(['식비', '식비', '이체', '고정지출', '전체', '기타'], C.EXPENSE_CATEGORIES, '기타'),
+      ['식비', '기타']);
+    eq('카테고리 목록: 빈 배열이면 기본',
+      C.normalizeCategoryList([], C.EXPENSE_CATEGORIES, '기타'), C.EXPENSE_CATEGORIES);
+    eq('카테고리 getter: settings 로도 state 로도',
+      [C.getExpenseCategories({ settings: { expenseCategories: ['가', '기타'] } }),
+       C.getExpenseCategories({ expenseCategories: ['나', '기타'] })],
+      [['가', '기타'], ['나', '기타']]);
+
+    var addPet = C.addCategory(C.defaultExpenseCategories(), '반려동물');
+    eq('카테고리 추가: 기타 바로 앞에 들어감', addPet.categories.slice(-3), ['구독', '반려동물', '기타']);
+    eq('카테고리 추가: 이름 정리(앞뒤 공백)', C.addCategory([], '  반려동물  ').name, '반려동물');
+    eq('카테고리 추가: 빈 값 거절', C.addCategory([], '   ').reason, 'empty');
+    eq('카테고리 추가: 중복 거절', C.addCategory([], '식비').reason, 'dup');
+    eq('카테고리 추가: 예약 이름(이체) 거절', C.addCategory([], '이체').reason, 'reserved');
+    eq('카테고리 추가: 예약 이름(고정지출) 거절', C.addCategory([], '고정지출').reason, 'reserved');
+    eq('카테고리 추가: 예약 이름(전체) 거절', C.addCategory([], '전체').reason, 'reserved');
+    ok('카테고리 추가: 10자까지', C.addCategory([], '가나다라마바사아자차').ok);
+    eq('카테고리 추가: 11자는 거절', C.addCategory([], '가나다라마바사아자차카').reason, 'long');
+    var rmPet = C.removeCategory(addPet.categories, '반려동물');
+    ok('카테고리 삭제', rmPet.ok && rmPet.categories.indexOf('반려동물') < 0);
+    eq('카테고리 삭제: 기타는 거절', C.removeCategory(addPet.categories, '기타').reason, 'default');
+    eq('카테고리 삭제: 없는 이름', C.removeCategory(addPet.categories, '없는것').reason, 'missing');
+    eq('수입 카테고리 추가: 기타수입 앞',
+      C.addCategory(C.defaultIncomeCategories(), '이월', 'income').categories, ['급여', '부수입', '이자', '이월', '기타수입']);
+    eq('수입 카테고리 삭제: 기타수입은 거절', C.removeCategory(C.defaultIncomeCategories(), '기타수입', 'income').reason, 'default');
+
+    var petCats = addPet.categories;
+    var receiptKnown = C.parseReceiptPayload(JSON.stringify({
+      store: '멍멍이용품', total: 1000, items: [{ name: '사료', amount: 1000, category: '반려동물' }]
+    }), { categories: petCats });
+    eq('영수증: 추가한 카테고리를 기타로 덮지 않음', receiptKnown.items[0].category, '반려동물');
+    var receiptUnknown = C.parseReceiptPayload(JSON.stringify({
+      store: '멍멍이용품', total: 1000, items: [{ name: '사료', amount: 1000, category: '없는분류' }]
+    }), { categories: petCats });
+    eq('영수증: 목록에 없는 분류만 기타', receiptUnknown.items[0].category, '기타');
+    var receiptNoOpts = C.parseReceiptPayload(JSON.stringify({
+      store: '멍멍이용품', total: 1000, items: [{ name: '사료', amount: 1000, category: '반려동물' }]
+    }));
+    eq('영수증: 목록을 안 넘기면 기본 목록 기준', receiptNoOpts.items[0].category, '기타');
+    var quickPet = C.addQuickExpense(C.normalizeMonth('2026-12', { ym: '2026-12' }), {
+      ym: '2026-12', date: '2026-12-12', amount: 8000, category: '반려동물', label: '반려동물'
+    });
+    eq('빠른 입력: 추가한 카테고리를 그대로 저장', quickPet.tx.category, '반려동물');
+    var quickPreset = C.addQuickExpense(C.normalizeMonth('2026-12', { ym: '2026-12' }), {
+      ym: '2026-12', date: '2026-12-12', amount: 3000, label: '카페·간식'
+    });
+    eq('빠른 입력: 칩 이름은 기존 카테고리·메모로', [quickPreset.tx.category, quickPreset.tx.memo], ['식비', '카페·간식']);
 
     var qMonth = C.normalizeMonth('2026-12', { ym: '2026-12', txs: [{ date: '2026-12-01', amount: 1000, category: '식비' }] });
     var qRes = C.addQuickExpense(qMonth, {
@@ -1186,6 +1262,50 @@
     return p;
   }
 
+  /* v1.6.15 — 설정에서 추가한 카테고리가 클라우드로 건너가 다른 기기에도 반영되는지 */
+  function runCategorySyncTests() {
+    var C = root.SosoCore, CL = root.SosoCloud;
+    if (!CL) return Promise.resolve();
+    var cloud = fakeCloud();
+    var sA = C.normalizeState({ months: {} });
+    sA.settings.expenseCategories = C.addCategory(sA.settings.expenseCategories, '반려동물').categories;
+    var sB = C.normalizeState({ months: {} });
+    var tB = fakeTimers();
+    var eA, eB;
+    eA = CL.createSyncEngine({
+      transport: fakeTransport(cloud), timers: fakeTimers(), deviceId: 'A',
+      getState: function () { return sA; },
+      setState: function (next) { sA = C.normalizeState(next); },
+      now: function () { return 1000; }
+    });
+    return eA.connect({}).then(function () {
+      ok('카테고리 동기화: 추가한 카테고리가 클라우드 문서에 들어감',
+        !!cloud.doc && (cloud.doc.state.settings.expenseCategories || []).indexOf('반려동물') >= 0,
+        cloud.doc && cloud.doc.state.settings.expenseCategories);
+      eB = CL.createSyncEngine({
+        transport: fakeTransport(cloud), timers: tB, deviceId: 'B',
+        getState: function () { return sB; },
+        setState: function (next) { sB = C.normalizeState(next); },
+        sample: function () { return C.sampleState(); },
+        now: function () { return 2000; }
+      });
+      return eB.connect({ choice: 'cloud' }).then(function () {
+        eq('카테고리 동기화: 다른 기기에도 들어감', (sB.settings.expenseCategories || []).slice(-3), ['구독', '반려동물', '기타']);
+        eq('카테고리 동기화: 두 기기 내용이 같음', CL.comparable(sA), CL.comparable(sB));
+        sB.settings.expenseCategories = C.removeCategory(sB.settings.expenseCategories, '구독').categories;
+        eB.schedule(0);
+        tB.flush();
+        return flushAsync().then(function () {
+          return flushAsync();
+        });
+      }).then(function () {
+        eq('카테고리 동기화: 지운 카테고리도 반영', (sA.settings.expenseCategories || []).indexOf('구독'), -1);
+        ok('카테고리 동기화: 지운 카테고리가 다시 생기지 않음', (sA.settings.expenseCategories || []).indexOf('구독') < 0);
+        eA.stop(); eB.stop();
+      });
+    });
+  }
+
   function runEngineTests() {
     var C = root.SosoCore, CL = root.SosoCloud;
     function month(ym, txs) { return { ym: ym, salary: 0, txs: txs || [], fixedGroups: [] }; }
@@ -1425,6 +1545,10 @@
     return runGeminiFallbackTests()
       .catch(function (e) {
         results.push({ name: 'AI 폴백 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) });
+      })
+      .then(function () { return runCategorySyncTests(); })
+      .catch(function (e) {
+        results.push({ name: '카테고리 동기화 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) });
       })
       .then(function () { return runEngineTests(); })
       .catch(function (e) {

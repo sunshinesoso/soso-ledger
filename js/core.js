@@ -14,10 +14,16 @@
 
   var EXPENSE_CATEGORIES = [
     '식비', '생필품', '교통', '주거·공과금', '통신', '교육', '의료',
-    '보험', '여가', '의류·미용', '경조사', '자녀', '저축', '기타'
+    '보험', '여가', '의류·미용', '경조사', '자녀', '저축', '구독', '기타'
   ];
   var INCOME_CATEGORIES = ['급여', '부수입', '이자', '기타수입'];
   var FIXED_CATEGORY = '고정지출';
+  /* 사용자가 지울 수 없는 마지막 기본 카테고리 — 늘 목록 맨 끝에 둡니다. */
+  var DEFAULT_EXPENSE_CATEGORY = '기타';
+  var DEFAULT_INCOME_CATEGORY = '기타수입';
+  /* 카테고리로 쓸 수 없는 이름 — 내역 구분·필터에서 이미 쓰는 말입니다. */
+  var RESERVED_CATEGORIES = ['고정지출', '이체', '전체'];
+  var CATEGORY_NAME_MAX = 10;
 
   /* 내역 구분 — 지출·수입·이체. 이체는 월 지출/수입 합계에 넣지 않고 계좌 잔액에만 반영합니다. */
   var TX_TYPES = ['expense', 'income', 'transfer'];
@@ -64,6 +70,93 @@
   var CARD_BILLING_CARDS = ['국민카드', '현대카드', '롯데카드', '신한카드'];
   var CARD_BILLING_BRANDS = { '국민카드': '국민', '현대카드': '현대', '롯데카드': '롯데', '신한카드': '신한' };
   var CARD_NAME_MAX = 12;
+
+  /* ---------------------------------------------------------------- 카테고리 관리 (v1.6.15) */
+  /* 카테고리는 state.settings.expenseCategories / incomeCategories 에 저장합니다.
+     저장된 목록이 없던 예전 기록은 기본 목록(구독 포함)을 씁니다 — 한 번 저장된 뒤에는
+     사용자가 지운 카테고리를 다시 넣지 않으므로, 배열이 있는지 여부만으로 구분합니다. */
+  function defaultExpenseCategories() { return EXPENSE_CATEGORIES.slice(); }
+  function defaultIncomeCategories() { return INCOME_CATEGORIES.slice(); }
+
+  /* 화면에 그대로 그리는 이름이라 따옴표·꺾쇠 같은 글자를 빼고, 앞뒤 공백을 정리합니다. */
+  function normalizeCategoryName(name) {
+    return String(name == null ? '' : name)
+      .replace(/[<>"'`\\]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  /* 저장된 목록을 다듬습니다 — 빈 이름·예약 이름·중복을 빼고, 지울 수 없는 기본(기타)을
+     맨 끝에 둡니다. 목록이 아예 없으면(예전 기록) 기본 목록을 돌려줍니다. */
+  function normalizeCategoryList(raw, defaults, lastName) {
+    var defs = Array.isArray(defaults) ? defaults.slice() : [];
+    var keep = lastName || defs[defs.length - 1] || '';
+    if (!Array.isArray(raw)) return defs;
+    var out = [];
+    raw.forEach(function (v) {
+      var n = normalizeCategoryName(v);
+      if (!n) return;
+      if (RESERVED_CATEGORIES.indexOf(n) >= 0) return;
+      if (out.indexOf(n) >= 0) return;
+      out.push(n);
+    });
+    if (!out.length) return defs;
+    if (keep) {
+      var at = out.indexOf(keep);
+      if (at < 0) out.push(keep);
+      else if (at !== out.length - 1) { out.splice(at, 1); out.push(keep); }
+    }
+    return out;
+  }
+
+  /* 상태(state)나 설정(settings) 어느 쪽을 넘겨도 그 사용자의 카테고리 목록을 돌려줍니다. */
+  function settingsOf(src) {
+    var o = (src && typeof src === 'object') ? src : {};
+    return (o.settings && typeof o.settings === 'object') ? o.settings : o;
+  }
+
+  function getExpenseCategories(src) {
+    var s = settingsOf(src);
+    return normalizeCategoryList(s.expenseCategories, EXPENSE_CATEGORIES, DEFAULT_EXPENSE_CATEGORY);
+  }
+
+  function getIncomeCategories(src) {
+    var s = settingsOf(src);
+    return normalizeCategoryList(s.incomeCategories, INCOME_CATEGORIES, DEFAULT_INCOME_CATEGORY);
+  }
+
+  /* 카테고리 추가 — 빈 값·너무 긴 이름·예약 이름·이미 있는 이름은 넣지 않고 이유를 돌려줍니다.
+     새 카테고리는 마지막 기본 카테고리(기타) 바로 앞에 들어갑니다. */
+  function addCategory(raw, name, kind) {
+    var income = kind === 'income';
+    var defs = income ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+    var last = income ? DEFAULT_INCOME_CATEGORY : DEFAULT_EXPENSE_CATEGORY;
+    var list = normalizeCategoryList(raw, defs, last);
+    var n = normalizeCategoryName(name);
+    if (!n) return { ok: false, reason: 'empty', categories: list };
+    if (n.length > CATEGORY_NAME_MAX) return { ok: false, reason: 'long', categories: list };
+    if (RESERVED_CATEGORIES.indexOf(n) >= 0) return { ok: false, reason: 'reserved', categories: list };
+    if (list.indexOf(n) >= 0) return { ok: false, reason: 'dup', name: n, categories: list };
+    var at = list.indexOf(last);
+    if (at < 0) list.push(n); else list.splice(at, 0, n);
+    return { ok: true, name: n, categories: list };
+  }
+
+  /* 카테고리 삭제 — 마지막 기본 카테고리(기타·기타수입)는 지우지 않습니다.
+     이미 기록된 내역·고정지출의 카테고리 글자는 건드리지 않습니다(화면에는 그대로 남음). */
+  function removeCategory(raw, name, kind) {
+    var income = kind === 'income';
+    var defs = income ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+    var last = income ? DEFAULT_INCOME_CATEGORY : DEFAULT_EXPENSE_CATEGORY;
+    var list = normalizeCategoryList(raw, defs, last);
+    var n = normalizeCategoryName(name);
+    if (!n) return { ok: false, reason: 'missing', categories: list };
+    if (n === last) return { ok: false, reason: 'default', name: n, categories: list };
+    var at = list.indexOf(n);
+    if (at < 0) return { ok: false, reason: 'missing', name: n, categories: list };
+    list.splice(at, 1);
+    return { ok: true, name: n, categories: list };
+  }
 
   /* ---------------------------------------------------------------- 숫자/날짜 */
   function num(v) {
@@ -350,6 +443,10 @@
       defaultSalary: 0,
       /* 카드별 청구일 — 할부 2회차부터 이 날짜로 담깁니다(미설정이면 결제일과 같은 날) */
       cardBillingDays: normalizeCardBillingDays(null),
+      /* 카테고리 목록 — 설정에서 추가·삭제할 수 있고 클라우드로 함께 동기화됩니다.
+         저장된 값이 없던 예전 기록은 이 기본 목록(구독 포함)을 씁니다. */
+      expenseCategories: defaultExpenseCategories(),
+      incomeCategories: defaultIncomeCategories(),
       /* 앱 잠금 — 4자리 숫자. 화면에 그대로 남기지 않도록 해시만 보관합니다. */
       lock: { enabled: false, pinHash: '', setAt: 0 },
       cloud: defaultCloud()
@@ -463,6 +560,10 @@
     };
     out.settings.cloud = normalizeCloudSettings(s.settings && s.settings.cloud);
     out.settings.cardBillingDays = normalizeCardBillingDays(out.settings.cardBillingDays);
+    /* 카테고리 목록 — 배열이 있으면 그대로 쓰고(지운 카테고리를 다시 넣지 않음),
+       없던 예전 기록만 기본 목록으로 채웁니다. */
+    out.settings.expenseCategories = normalizeCategoryList(out.settings.expenseCategories, EXPENSE_CATEGORIES, DEFAULT_EXPENSE_CATEGORY);
+    out.settings.incomeCategories = normalizeCategoryList(out.settings.incomeCategories, INCOME_CATEGORIES, DEFAULT_INCOME_CATEGORY);
     var lk = out.settings.lock || {};
     out.settings.lock = {
       enabled: !!lk.enabled && !!lk.pinHash,
@@ -1025,8 +1126,12 @@
   }
 
   /* AI가 준 JSON(문자열)에서 영수증 한 장을 뽑습니다.
-     품목을 못 읽어도 상호명·총액만 있으면 큰 분류 1줄로 살립니다. */
-  function parseReceiptPayload(raw) {
+     품목을 못 읽어도 상호명·총액만 있으면 큰 분류 1줄로 살립니다.
+     opts.categories 에 그 사용자의 지출 카테고리 목록을 넘기면, 목록에 없는 분류만 '기타'로 둡니다
+     (설정에서 추가한 카테고리(반려동물·구독)가 저장 과정에서 '기타'로 뭉개지지 않도록). */
+  function parseReceiptPayload(raw, opts) {
+    var cats = (opts && Array.isArray(opts.categories) && opts.categories.length)
+      ? opts.categories.slice() : EXPENSE_CATEGORIES.slice();
     var data;
     if (typeof raw === 'string') {
       data = extractJson(raw);
@@ -1037,12 +1142,13 @@
 
     var store = String(data.store || data.storeName || data.merchant || '').trim();
     var inferred = inferCategoryFromStore(store);
+    if (cats.indexOf(inferred) < 0) inferred = DEFAULT_EXPENSE_CATEGORY;
 
     var items = (Array.isArray(data.items) ? data.items : []).map(function (it) {
       var o = it || {};
-      var category = String(o.category || o.cat || '').trim();
-      if (EXPENSE_CATEGORIES.indexOf(category) < 0) category = '기타';
-      if (category === '기타' && inferred !== '기타') category = inferred;
+      var category = normalizeCategoryName(String(o.category || o.cat || '').trim());
+      if (cats.indexOf(category) < 0) category = DEFAULT_EXPENSE_CATEGORY;
+      if (category === DEFAULT_EXPENSE_CATEGORY && inferred !== DEFAULT_EXPENSE_CATEGORY) category = inferred;
       return {
         name: String(o.name || o.item || '품목'),
         amount: Math.abs(num(o.amount != null ? o.amount : o.price)),
@@ -1133,9 +1239,14 @@
   }
 
   /* ---------------------------------------------------------------- 빠른 입력 */
+  /* 빠른 입력 칩의 이름 → 저장 카테고리. 칩 이름이 아니면 null(설정에서 추가한 카테고리는
+     이름이 곳 카테고리라 app.js 가 그 이름을 그대로 씁니다). */
+  function quickPresetFor(label) {
+    return QUICK_CATEGORIES.filter(function (q) { return q.label === label; })[0] || null;
+  }
+
   function quickCategory(label) {
-    var hit = QUICK_CATEGORIES.filter(function (q) { return q.label === label; })[0];
-    return hit || QUICK_CATEGORIES[0];
+    return quickPresetFor(label) || QUICK_CATEGORIES[0];
   }
 
   /* 결제수단 이름 맞추기 — 예비비 탭에 등록한 카드·통장 이름(목록)과
@@ -1158,12 +1269,13 @@
     var o = opts || {};
     var base = normalizeMonth(o.ym || (month && month.ym), month);
     var date = /^\d{4}-\d{2}-\d{2}$/.test(String(o.date || '')) ? String(o.date) : (base.ym + '-01');
-    var preset = o.label ? quickCategory(o.label) : null;
+    var preset = o.label ? quickPresetFor(o.label) : null;
+    var explicit = (o.category == null ? '' : String(o.category)).trim();
     var tx = {
       id: uid('tx'),
       date: date,
       type: 'expense',
-      category: o.category || (preset ? preset.category : '기타'),
+      category: explicit || (preset ? preset.category : DEFAULT_EXPENSE_CATEGORY),
       memo: String(o.memo != null && o.memo !== '' ? o.memo : (preset ? preset.memo : '')),
       amount: Math.abs(num(o.amount)),
       method: o.method || '',
@@ -1617,6 +1729,18 @@
     THEMES: THEMES,
     EXPENSE_CATEGORIES: EXPENSE_CATEGORIES,
     INCOME_CATEGORIES: INCOME_CATEGORIES,
+    DEFAULT_EXPENSE_CATEGORY: DEFAULT_EXPENSE_CATEGORY,
+    DEFAULT_INCOME_CATEGORY: DEFAULT_INCOME_CATEGORY,
+    RESERVED_CATEGORIES: RESERVED_CATEGORIES,
+    CATEGORY_NAME_MAX: CATEGORY_NAME_MAX,
+    defaultExpenseCategories: defaultExpenseCategories,
+    defaultIncomeCategories: defaultIncomeCategories,
+    normalizeCategoryName: normalizeCategoryName,
+    normalizeCategoryList: normalizeCategoryList,
+    getExpenseCategories: getExpenseCategories,
+    getIncomeCategories: getIncomeCategories,
+    addCategory: addCategory,
+    removeCategory: removeCategory,
     FIXED_CATEGORY: FIXED_CATEGORY,
     TX_TYPES: TX_TYPES, TRANSFER_CATEGORY: TRANSFER_CATEGORY,
     ACCOUNT_KINDS: ACCOUNT_KINDS, ACCOUNT_KIND_LABEL: ACCOUNT_KIND_LABEL,
@@ -1634,7 +1758,7 @@
     billingCardKey: billingCardKey,
     billingDayFor: billingDayFor, instDates: instDates,
     QUICK_CATEGORIES: QUICK_CATEGORIES, QUICK_METHODS: QUICK_METHODS, QUICK_AMOUNTS: QUICK_AMOUNTS,
-    quickCategory: quickCategory, matchMethodName: matchMethodName, addQuickExpense: addQuickExpense,
+    quickCategory: quickCategory, quickPresetFor: quickPresetFor, matchMethodName: matchMethodName, addQuickExpense: addQuickExpense,
     num: num, sumExpr: sumExpr, round: round, won: won, wonUnit: wonUnit, pad2: pad2,
     ymKey: ymKey, parseYM: parseYM, isYM: isYM, daysInMonth: daysInMonth,
     addMonths: addMonths, dateStr: dateStr, weekdayOf: weekdayOf, todayStr: todayStr,

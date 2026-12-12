@@ -48,6 +48,33 @@
     });
   }
   function palette() { return PALETTES[state.theme] || PALETTES.mint; }
+
+  /* 설정에서 추가·삭제한 카테고리 목록 (v1.6.15) — 화면 모든 곳이 이 두 함수를 씁니다. */
+  function expenseCategories() { return C.getExpenseCategories(state); }
+  function incomeCategories() { return C.getIncomeCategories(state); }
+  /* 새 내역의 기본 카테고리 — 식비가 목록에 있으면 식비, 아니면 첫 카테고리 */
+  function defaultExpenseCategory() {
+    var list = expenseCategories();
+    return list.indexOf('식비') >= 0 ? '식비' : (list[0] || C.DEFAULT_EXPENSE_CATEGORY);
+  }
+
+  /* 내역·고정지출에 이미 적힌 카테고리 중 목록에서 지워진 이름 — 필터·화면에서 빠지지 않게 뒤에 붙입니다. */
+  function categoriesInUse(list, m) {
+    var out = (list || []).slice();
+    var month = m || monthOf(ui.ym);
+    ((month && month.txs) || []).forEach(function (t) {
+      var c = t && t.type !== 'transfer' && t.category ? String(t.category) : '';
+      if (c && out.indexOf(c) < 0) out.push(c);
+    });
+    ((month && month.fixedGroups) || []).forEach(function (g) {
+      (g.items || []).forEach(function (it) {
+        var c = it ? fixedCategoryName(it) : '';
+        if (c && out.indexOf(c) < 0) out.push(c);
+      });
+    });
+    return out;
+  }
+
   function pctText(v, digits) {
     var d = digits === undefined ? 0 : digits;
     return (Math.round(v * Math.pow(10, d)) / Math.pow(10, d)).toFixed(d) + '%';
@@ -93,7 +120,16 @@
       persist(seeded, { auto: true });
       return seeded;
     }
-    try { return C.normalizeState(JSON.parse(raw)); } catch (e) {
+    try {
+      var parsed = JSON.parse(raw);
+      var next = C.normalizeState(parsed);
+      /* 카테고리 관리(v1.6.15) 이전 기록 — 기본 목록(구독 포함)을 한 번 저장해 둡니다.
+         한 번 저장된 뒤에는 사용자가 지운 카테고리를 다시 넣지 않습니다. */
+      var hadCats = !!(parsed && parsed.settings &&
+        Array.isArray(parsed.settings.expenseCategories) && Array.isArray(parsed.settings.incomeCategories));
+      if (!hadCats) persist(next, { auto: true });
+      return next;
+    } catch (e) {
       toast('저장된 데이터를 읽지 못해 예시 데이터로 시작합니다');
       var s = C.sampleState();
       persist(s, { auto: true });
@@ -225,8 +261,9 @@
   function quickDefaults(savedUI) {
     var s = savedUI || {};
     var dm = quickMethodDefault(savedUI);
-    var cat = C.QUICK_CATEGORIES.some(function (q) { return q.label === s.quickCategory; })
-      ? s.quickCategory : C.QUICK_CATEGORIES[0].label;
+    var chips = quickChips();
+    var cat = chips.some(function (q) { return q.label === s.quickCategory; })
+      ? s.quickCategory : (chips[0] ? chips[0].label : '식비');
     return { amount: 0, memo: '', category: cat, method: dm.method, methodCustom: dm.methodCustom, customOn: dm.customOn, inst: 1 };
   }
 
@@ -560,7 +597,9 @@
   }
 
   function txCard(m, s) {
-    var cats = C.EXPENSE_CATEGORIES.concat(['고정지출', C.TRANSFER_CATEGORY]);
+    var cats = categoriesInUse(expenseCategories(), m).concat(['고정지출', C.TRANSFER_CATEGORY]);
+    /* 카테고리를 지운 뒤 그 카테고리로 걸려 있던 필터는 ‘전체’로 돌려 놓습니다 */
+    if (ui.filter.cat !== 'all' && cats.indexOf(ui.filter.cat) < 0) ui.filter.cat = 'all';
     var fixedCount = C.fixedTotals(m).groups.reduce(function (n, g) {
       return n + g.items.filter(function (it) { return it.actual > 0; }).length;
     }, 0);
@@ -756,6 +795,12 @@
      저장 구조(m.fixedGroups)는 기존 기록·결제 수단별 보기·다음 달 이어받기를 위해 그대로 두고,
      화면에서는 모든 그룹의 항목을 항목의 카테고리(it.category) 기준으로 다시 묶어 보여 줍니다.
      항목을 저장할 때 카테고리를 바꾸면 그 카테고리와 같은 이름의 그룹으로 옮겨 담습니다. */
+  /* 새 고정지출 항목의 기본 카테고리 — 늘 기타(마지막 기본 카테고리) */
+  function defaultFixedCategory() {
+    var list = expenseCategories();
+    return list.indexOf('기타') >= 0 ? '기타' : (list[list.length - 1] || '기타');
+  }
+
   function fixedCategoryName(it) {
     var c = String((it && it.category) == null ? '' : it.category).trim();
     if (!c || c === C.FIXED_CATEGORY) return '기타';
@@ -772,8 +817,9 @@
       });
     });
     /* 순서: 지출 카테고리 순서(식비 → … → 기타), 그 밖의 이름은 가나다순 */
+    var catOrder = expenseCategories();
     order.sort(function (a, b) {
-      var ia = C.EXPENSE_CATEGORIES.indexOf(a), ib = C.EXPENSE_CATEGORIES.indexOf(b);
+      var ia = catOrder.indexOf(a), ib = catOrder.indexOf(b);
       if (ia < 0) ia = 900;
       if (ib < 0) ib = 900;
       if (ia !== ib) return ia - ib;
@@ -1180,6 +1226,40 @@
     q.customOn = !names.length;
   }
 
+  /* 빠른 입력의 카테고리 칩 — 기본 칩(식비·생필품…)에 설정에서 추가한 카테고리를 이름 그대로 더합니다.
+     설정에서 지운 카테고리의 칩은 보이지 않습니다. */
+  var CATEGORY_EMOJI = {
+    '식비': '🍚', '생필품': '🧻', '교통': '🚗', '주거·공과금': '🏠', '통신': '📱',
+    '교육': '📚', '의료': '💊', '보험': '🛡️', '여가': '🎬', '의류·미용': '👕',
+    '경조사': '💐', '자녀': '🧸', '저축': '🏦', '구독': '📺', '기타': '📦'
+  };
+
+  function quickChips() {
+    var cats = expenseCategories();
+    var out = [];
+    C.QUICK_CATEGORIES.forEach(function (q) {
+      if (cats.indexOf(q.category) < 0) return;
+      if (out.some(function (x) { return x.label === q.label; })) return;
+      out.push({ label: q.label, category: q.category, emoji: q.emoji, memo: q.memo });
+    });
+    var covered = out.map(function (x) { return x.category; });
+    cats.forEach(function (c) {
+      if (covered.indexOf(c) >= 0) return;
+      out.push({ label: c, category: c, emoji: CATEGORY_EMOJI[c] || '🏷️', memo: '' });
+      covered.push(c);
+    });
+    return out;
+  }
+
+  /* 고른 칩 이름 → 저장할 카테고리 (추가한 카테고리는 이름이 곳 카테고리) */
+  function quickSaveCategory(label) {
+    var cats = expenseCategories();
+    var preset = C.quickPresetFor(label);
+    if (preset && cats.indexOf(preset.category) >= 0) return { category: preset.category, memo: preset.memo };
+    if (label && cats.indexOf(label) >= 0) return { category: label, memo: '' };
+    return { category: defaultExpenseCategory(), memo: '' };
+  }
+
   function quickHTML() {
     syncQuickMethod();
     var q = ui.quick;
@@ -1187,7 +1267,7 @@
     var dow = '일월화수목금토'.charAt(new Date().getDay());
     var head = C.parseYM(info.today.slice(0, 7));
 
-    var catChips = C.QUICK_CATEGORIES.map(function (c) {
+    var catChips = quickChips().map(function (c) {
       var on = c.label === q.category;
       return '<button type="button" class="quick-chip' + (on ? ' on' : '') + '" data-action="quick-cat" data-value="' + esc(c.label) + '" aria-pressed="' + on + '">' +
         '<span class="qc-emoji" aria-hidden="true">' + c.emoji + '</span>' + esc(c.label) + '</button>';
@@ -1334,11 +1414,11 @@
     var ym = today.slice(0, 7);
     var months = C.instMonths(q.inst);
     if (months > 1) {
-      var preset = C.quickCategory(q.category);
+      var preset = quickSaveCategory(q.category);
       var split = addExpenseSplit({
         ym: ym, date: today, amount: amount, months: months,
-        category: preset ? preset.category : '기타',
-        memo: String(q.memo || '').trim() || (preset ? preset.memo : ''),
+        category: preset.category,
+        memo: String(q.memo || '').trim() || preset.memo,
         method: q.method, source: 'quick'
       });
       ui.ym = ym;
@@ -1353,8 +1433,9 @@
       return;
     }
     var month = ensureMonth(ym);
+    var qc = quickSaveCategory(q.category);
     var res = C.addQuickExpense(month, {
-      ym: ym, date: today, amount: amount,
+      ym: ym, date: today, amount: amount, category: qc.category,
       label: q.category, memo: String(q.memo || '').trim(), method: q.method
     });
     state.months[ym] = res.month;
@@ -1560,8 +1641,10 @@
     var memoVal = tx ? tx.memo : (d ? d.memo : (o.memo || ''));
     var amountVal = tx ? C.won(tx.amount) : (d ? d.amount : (o.amount || ''));
     var methodVal = tx ? tx.method : (d ? d.method : (type === 'income' ? '' : (o.method || state.settings.defaultMethod || '')));
-    var catVal = tx ? tx.category : ((d && d.category) ? d.category : (o.category || (type === 'income' ? '급여' : '식비')));
-    var cats = type === 'income' ? C.INCOME_CATEGORIES : C.EXPENSE_CATEGORIES;
+    var catVal = tx ? tx.category : ((d && d.category) ? d.category : (o.category || (type === 'income' ? (incomeCategories()[0] || '급여') : defaultExpenseCategory())));
+    var cats = type === 'income' ? incomeCategories() : expenseCategories();
+    /* 수정하는 내역의 카테고리가 목록에서 지워졌으면 그 이름도 선택지에 남겨 둡니다 */
+    if (catVal && cats.indexOf(catVal) < 0) cats = cats.concat([catVal]);
     var isTransfer = type === 'transfer';
     var isIncome = type === 'income';
 
@@ -1885,7 +1968,9 @@
   }
 
   /* ---------------------------------------------------------------- 영수증 AI */
-  var AI_PROMPT = [
+  /* 프롬프트의 카테고리 목록은 그때그때 설정의 지출 카테고리로 채웁니다(v1.6.15).
+     설정에서 추가한 카테고리(반려동물·구독)를 AI가 바로 골라 쓰도록. */
+  var AI_PROMPT_TEMPLATE = [
     '너는 한국 가계부 앱 "소소 가계부"의 영수증 인식 도우미다.',
     '사진 속 영수증 한 장을 읽고 아래 JSON만 출력해라. 설명이나 코드블록 표시 없이 JSON 객체 하나만.',
     '',
@@ -1901,7 +1986,7 @@
     '- 편의점·세제·화장지·생필품점·다이소 → 생필품',
     '- 주유소·주차·택시·버스 → 교통, 약국·병원·의원·치과 → 의료',
     '- 미용실·헤어·네일·화장품점 → 의류·미용, 그 밖에 애매하면 기타',
-    '- category 는 다음 중 하나만 쓴다: 식비, 생필품, 교통, 주거·공과금, 통신, 교육, 의료, 보험, 여가, 의류·미용, 경조사, 자녀, 기타.',
+    '- category 는 다음 중 하나만 쓴다: __CATEGORIES__.',
     '',
     '외식 업종(식당·고깃집·카페·분식 등)은 품목을 세세하게 쪼개지 말고 total 전체를 식비 한 줄로 반환해도 된다.',
     '마트·편의점처럼 여러 분류가 섞이는 곳만 품목별로 나누고, 먹는 것은 식비·생활잡화는 생필품으로 나눠 적는다.',
@@ -1910,6 +1995,11 @@
     'store 는 간판에 적힌 상호명 그대로(지점명 포함 가능). date 는 승인 일시의 날짜, 없으면 오늘 날짜.',
     '품목 금액은 원 단위 정수. 봉투·할인·적립 줄은 품목이 아니므로 빼고, 할인은 해당 품목 금액에 반영한다.'
   ].join('\n');
+
+  function aiPrompt() {
+    var list = expenseCategories().join(', ');
+    return AI_PROMPT_TEMPLATE.split('__CATEGORIES__').join(list);
+  }
 
   function fileToDataURL(file) {
     return new Promise(function (resolve, reject) {
@@ -1920,8 +2010,9 @@
     });
   }
 
-  /* 영수증 JSON 해석·줄 묶기는 core.js에 있습니다(자동 테스트 대상). */
-  function parseReceiptPayload(raw) { return C.parseReceiptPayload(raw); }
+  /* 영수증 JSON 해석·줄 묶기는 core.js에 있습니다(자동 테스트 대상).
+     설정에서 추가한 카테고리를 살리도록 현재 카테고리 목록을 넘깁니다. */
+  function parseReceiptPayload(raw) { return C.parseReceiptPayload(raw, { categories: expenseCategories() }); }
   function receiptRowsFromItems(items) { return C.receiptRowsFromItems(items); }
 
   function geminiEndpoint(model, key) {
@@ -1935,7 +2026,7 @@
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: AI_PROMPT }, { inline_data: { mime_type: mime, data: base64 } }] }],
+        contents: [{ parts: [{ text: aiPrompt() }, { inline_data: { mime_type: mime, data: base64 } }] }],
         generationConfig: { temperature: 0.1, response_mime_type: 'application/json' }
       })
     }).then(function (res) {
@@ -1991,7 +2082,7 @@
     return fetch(base + '/api/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: s.ollamaModel || 'qwen2.5vl:7b', prompt: AI_PROMPT, images: [base64], stream: false, format: 'json' })
+      body: JSON.stringify({ model: s.ollamaModel || 'qwen2.5vl:7b', prompt: aiPrompt(), images: [base64], stream: false, format: 'json' })
     }).then(function (res) {
       if (!res.ok) throw new Error('Ollama HTTP ' + res.status + ' — 주소와 모델이 맞는지 확인해 주세요.');
       return res.json();
@@ -2098,9 +2189,11 @@
     }
 
     var rows = r.rows.map(function (row, i) {
+      var rowCats = expenseCategories();
+      if (row.category && rowCats.indexOf(row.category) < 0) rowCats = rowCats.concat([row.category]);
       return '<div class="row-item">' +
         '<select data-action="row-cat" data-idx="' + i + '">' +
-        C.EXPENSE_CATEGORIES.map(function (c) {
+        rowCats.map(function (c) {
           return '<option value="' + esc(c) + '"' + (row.category === c ? ' selected' : '') + '>' + esc(c) + '</option>';
         }).join('') + '</select>' +
         '<input type="text" data-action="row-name" data-idx="' + i + '" value="' + esc(row.name) + '" placeholder="품목 설명">' +
@@ -2187,7 +2280,7 @@
       ui.receipt.status = 'error';
       ui.receipt.error = (err && err.message ? err.message : '분석에 실패했습니다') + ' — 직접 입력으로 계속할 수 있어요.';
       ui.receipt.manual = true;
-      if (!ui.receipt.rows.length) ui.receipt.rows = [{ category: '식비', name: '', amount: '' }];
+      if (!ui.receipt.rows.length) ui.receipt.rows = [{ category: defaultExpenseCategory(), name: '', amount: '' }];
       renderReceiptModal();
     });
   }
@@ -2511,10 +2604,110 @@
     if (modal) modal.scrollTop = top;
   }
 
+  /* ---------------------------------------------------------------- 설정 · 카테고리 관리 (v1.6.15) */
+  /* 설정 모달의 ‘카테고리 관리’ — 추가·삭제한 카테고리는 내역 입력·고정지출·빠른 입력·
+     영수증 AI·필터에 바로 반영되고, 저장된 내역의 카테고리 글자는 건드리지 않습니다. */
+  function categoryChipsHTML(list, kind) {
+    var last = list.length ? list[list.length - 1] : '';
+    return list.map(function (name) {
+      var locked = name === last;
+      return '<span class="cat-chip' + (locked ? ' locked' : '') + '">' + esc(name) +
+        (locked
+          ? ''
+          : '<button type="button" class="cat-del" data-action="remove-' + kind + '-cat" data-cat="' + esc(name) +
+            '" aria-label="' + esc(name) + ' 카테고리 삭제" title="' + esc(name) + ' 삭제">×</button>') +
+        '</span>';
+    }).join('');
+  }
+
+  function categorySectionInner() {
+    var exp = expenseCategories();
+    var inc = incomeCategories();
+    return '<h3>카테고리 관리</h3>' +
+      '<p>추가·삭제한 카테고리는 내역 입력, 고정지출, 빠른 입력, 영수증 AI, 필터에 바로 반영됩니다.</p>' +
+      '<div class="cat-group">' +
+      '<div class="cat-label">지출 카테고리 (' + exp.length + '개)</div>' +
+      '<div class="cat-chips">' + categoryChipsHTML(exp, 'expense') + '</div>' +
+      '<div class="cat-add">' +
+      '<input id="newExpenseCat" type="text" maxlength="' + C.CATEGORY_NAME_MAX + '" data-action="new-expense-cat" ' +
+      'placeholder="새 지출 카테고리 이름 (예: 구독, 반려동물)" aria-label="추가할 지출 카테고리 이름" autocomplete="off">' +
+      '<button type="button" class="btn primary sm" data-action="add-expense-cat">＋ 추가</button>' +
+      '</div></div>' +
+      '<div class="cat-group">' +
+      '<div class="cat-label">수입 카테고리 (' + inc.length + '개)</div>' +
+      '<div class="cat-chips">' + categoryChipsHTML(inc, 'income') + '</div>' +
+      '<div class="cat-add">' +
+      '<input id="newIncomeCat" type="text" maxlength="' + C.CATEGORY_NAME_MAX + '" data-action="new-income-cat" ' +
+      'placeholder="새 수입 카테고리 이름" aria-label="추가할 수입 카테고리 이름" autocomplete="off">' +
+      '<button type="button" class="btn primary sm" data-action="add-income-cat">＋ 추가</button>' +
+      '</div></div>' +
+      '<p class="tiny muted">• 삭제해도 기존에 입력된 내역/고정지출 기록은 지워지지 않아요. (‘기타’는 기본 유지)<br>' +
+      '• 클라우드에 연결되어 있으면 PC·폰·태블릿에 추가한 카테고리가 같이 동기화돼요.</p>';
+  }
+
+  function categorySectionHTML() {
+    return '<div class="settings-section" id="categorySection">' + categorySectionInner() + '</div>';
+  }
+
+  /* 카테고리만 다시 그립니다 — 설정 모달의 스크롤과 다른 칸의 입력 상태는 그대로 두고,
+     방금 쓰던 입력칸에 다시 포커스를 둡니다. */
+  function paintCategorySection(kind) {
+    var sec = document.getElementById('categorySection');
+    if (!sec) return;
+    var modal = sec.closest('.modal');
+    var top = modal ? modal.scrollTop : 0;
+    sec.innerHTML = categorySectionInner();
+    if (modal) modal.scrollTop = top;
+    var input = document.getElementById(kind === 'income' ? 'newIncomeCat' : 'newExpenseCat');
+    if (input) input.focus({ preventScroll: true });
+  }
+
+  /* 카테고리 추가·삭제 — 설정 모달 안에서 그 섹션만 다시 그려 스크롤·입력 상태를 지킵니다. */
+  function categoryOpFailed(res, kind) {
+    var last = kind === 'income' ? C.DEFAULT_INCOME_CATEGORY : C.DEFAULT_EXPENSE_CATEGORY;
+    if (res.reason === 'empty') return '카테고리 이름을 입력해 주세요';
+    if (res.reason === 'long') return '카테고리 이름은 ' + C.CATEGORY_NAME_MAX + '자까지 넣을 수 있어요';
+    if (res.reason === 'reserved') return '‘고정지출·이체·전체’는 카테고리 이름으로 쓸 수 없어요';
+    if (res.reason === 'dup') return '“' + res.name + '”는 이미 목록에 있는 카테고리예요';
+    if (res.reason === 'default') return '“' + last + '”는 기본 카테고리라 지울 수 없어요';
+    return '이미 목록에 없는 카테고리예요';
+  }
+
+  function addCategoryFromSettings(kind) {
+    var income = kind === 'income';
+    var input = document.getElementById(income ? 'newIncomeCat' : 'newExpenseCat');
+    var res = C.addCategory(income ? incomeCategories() : expenseCategories(), input ? input.value : '', kind);
+    if (!res.ok) {
+      toast(categoryOpFailed(res, kind));
+      if (input) input.focus({ preventScroll: true });
+      return;
+    }
+    if (income) state.settings.incomeCategories = res.categories;
+    else state.settings.expenseCategories = res.categories;
+    persist();
+    paintCategorySection(kind);
+    render();
+    toast('“' + res.name + '” 카테고리를 추가했어요');
+  }
+
+  function removeCategoryFromSettings(name, kind) {
+    var income = kind === 'income';
+    var res = C.removeCategory(income ? incomeCategories() : expenseCategories(), name, kind);
+    if (!res.ok) { toast(categoryOpFailed(res, kind)); return; }
+    if (income) state.settings.incomeCategories = res.categories;
+    else state.settings.expenseCategories = res.categories;
+    persist();
+    paintCategorySection(kind);
+    render();
+    toast('“' + res.name + '” 카테고리를 지웠어요 — 지난 기록의 카테고리는 그대로예요', 3000);
+  }
+
   /* ---------------------------------------------------------------- 설정 */
   function openSettings() {
     var s = state.settings;
     var body =
+      categorySectionHTML() +
+
       '<div class="settings-section"><h3>테마</h3><p>상단에서도 바로 바꿀 수 있어요.</p>' +
       '<div class="seg">' +
       ['mint', 'gray', 'pink', 'chiikawa'].map(function (t) {
@@ -2560,7 +2753,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.6.14 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.6.15 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }
@@ -3187,9 +3380,9 @@
     var m = ensureMonth(ui.ym);
     var found = iid ? fixedFindItem(m, iid) : null;
     var it = found ? found.it : null;
-    var curCat = it ? fixedCategoryName(it) : (String(o.category || '').trim() || '기타');
+    var curCat = it ? fixedCategoryName(it) : (String(o.category || '').trim() || defaultFixedCategory());
     if (curCat === C.FIXED_CATEGORY) curCat = '기타';
-    var catList = C.EXPENSE_CATEGORIES.slice();
+    var catList = categoriesInUse(expenseCategories(), m);
     if (catList.indexOf(curCat) < 0) catList.push(curCat);
     /* 결제 수단 — 내역 입력과 같은 목록(카드/통장/현금/직접 입력)을 쓰고, 비용은 미지정으로 둡니다 */
     var methodVal = it ? String(it.method == null ? '' : it.method).trim() : '';
@@ -3321,6 +3514,15 @@
         e.preventDefault();
         var addBtn = document.querySelector('[data-action="add-billing-card"]');
         if (addBtn) addBtn.click();
+      }
+      /* 설정 → 카테고리 관리: Enter 로 바로 추가 */
+      if (e.key === 'Enter' && e.target && e.target.id === 'newExpenseCat') {
+        e.preventDefault();
+        addCategoryFromSettings('expense');
+      }
+      if (e.key === 'Enter' && e.target && e.target.id === 'newIncomeCat') {
+        e.preventDefault();
+        addCategoryFromSettings('income');
       }
       if (e.key === 'Enter' && ui.mode === 'quick') {
         var t = e.target;
@@ -3487,6 +3689,12 @@
         break;
       }
 
+      /* 카테고리 관리 — 추가·삭제 */
+      case 'add-expense-cat': addCategoryFromSettings('expense'); break;
+      case 'add-income-cat': addCategoryFromSettings('income'); break;
+      case 'remove-expense-cat': removeCategoryFromSettings(el.getAttribute('data-cat'), 'expense'); break;
+      case 'remove-income-cat': removeCategoryFromSettings(el.getAttribute('data-cat'), 'income'); break;
+
       /* 앱 잠금 */
       case 'lock-key': lockPress(el.getAttribute('data-key')); break;
       case 'lock-del': lockDelete(); break;
@@ -3611,8 +3819,12 @@
         Array.prototype.forEach.call(el.parentElement.children, function (b) { b.setAttribute('aria-pressed', String(b === el)); });
         var type = el.getAttribute('data-value');
         var sel = document.getElementById('txCat');
-        var cats = type === 'income' ? C.INCOME_CATEGORIES : C.EXPENSE_CATEGORIES;
-        if (sel) sel.innerHTML = cats.map(function (c) { return '<option value="' + esc(c) + '">' + esc(c) + '</option>'; }).join('');
+        var cats = type === 'income' ? incomeCategories() : expenseCategories();
+        if (sel) {
+          var keep = sel.value;
+          /* 구분을 바꾸면 그 구분에 없는 카테고리는 첫 항목으로 돌립니다 */
+          sel.innerHTML = cats.map(function (c) { return '<option value="' + esc(c) + '"' + (keep === c ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('');
+        }
         /* 이체는 보내는 곳·받는 곳만, 수입은 카테고리·입금 통장만, 지출은 카테고리·결제수단만 보여 줍니다 */
         var isTransfer = type === 'transfer';
         var isIncome = type === 'income';
@@ -3780,14 +3992,14 @@
       case 'receipt-manual': {
         ui.receipt.manual = true;
         ui.receipt.status = 'ready';
-        if (!ui.receipt.rows.length) ui.receipt.rows = [{ category: '식비', name: '', amount: '' }];
+        if (!ui.receipt.rows.length) ui.receipt.rows = [{ category: defaultExpenseCategory(), name: '', amount: '' }];
         renderReceiptModal();
         break;
       }
       case 'receipt-analyze': analyzeReceipt(); break;
       case 'receipt-reset': ui.receipt = Object.assign({}, ui.receipt, { img: '', items: [], rows: [], status: 'idle', manual: false, error: '', notice: '' }); renderReceiptModal(); break;
       case 'receipt-save': saveReceipt(); break;
-      case 'row-add': ui.receipt.rows.push({ category: '식비', name: '', amount: '' }); renderReceiptModal(); break;
+      case 'row-add': ui.receipt.rows.push({ category: defaultExpenseCategory(), name: '', amount: '' }); renderReceiptModal(); break;
       case 'row-del': ui.receipt.rows.splice(Number(el.getAttribute('data-idx')), 1); renderReceiptModal(); break;
 
       /* 캘린더 */
