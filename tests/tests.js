@@ -311,6 +311,109 @@
     eq('이체: 연간 지출에서 제외', tAnnual.rows[11].expense, 273000 + 154000);
     eq('이체: 연간 이체 합계', tAnnual.totals.transfer, 350000);
 
+    /* ---------------------------------------------------- 수입 입금 통장 (v1.6.9) */
+    var incomeState = C.normalizeState({
+      months: {
+        '2026-11': {
+          ym: '2026-11',
+          txs: [{ id: 'i0', date: '2026-11-25', type: 'income', category: '급여', memo: '11월 월급', amount: 1000000, to: 'acc-living' }]
+        },
+        '2026-12': {
+          ym: '2026-12', salary: 5000000,
+          txs: [
+            { id: 'i1', date: '2026-12-01', type: 'income', category: '급여', memo: '12월 월급', amount: 2500000, to: 'acc-living' },
+            { id: 'i2', date: '2026-12-05', type: 'income', category: '부수입', memo: '중고 판매', amount: 50000, to: 'acc-living' },
+            { id: 'i3', date: '2026-12-06', type: 'income', category: '이자', memo: '이자', amount: 1200 },
+            { id: 'e1', date: '2026-12-07', type: 'expense', category: '식비', memo: '점심', amount: 12000, method: '국민카드', to: 'acc-living' }
+          ]
+        }
+      },
+      accounts: [
+        { id: 'acc-living', name: '생활비 통장', opening: 1250000, entries: [] },
+        { id: 'acc-travel', name: '여행 통장', opening: 300000, entries: [] },
+        { id: 'acc-card', name: '국민카드', kind: 'card', opening: 0, entries: [] }
+      ]
+    });
+    var incDec = incomeState.months['2026-12'];
+    eq('수입: 입금 통장(to) 보존', [incDec.txs[0].to, incDec.txs[1].to], ['acc-living', 'acc-living']);
+    eq('수입: 통장을 고르지 않으면 칸 없음', incDec.txs[2].to, undefined);
+    eq('수입: 지출에는 입금 통장을 안 남김', incDec.txs[3].to, undefined);
+    eq('수입: 예전 달 기록도 그대로', incomeState.months['2026-11'].txs[0].to, 'acc-living');
+    eq('수입: 월 수입 합계는 그대로', C.monthSummary(incDec).totalIncome, 2551200);
+    eq('수입: 지출 합계에 안 들어감', C.monthSummary(incDec).variableExpense, 12000);
+    eq('수입: 잔액에 + 반영', C.accountBalance(incomeState.accounts[0], { months: incomeState.months }), 4800000);
+    eq('수입: 다른 통장은 그대로', C.accountBalance(incomeState.accounts[1], { months: incomeState.months }), 300000);
+    eq('수입: 통장 미지정이면 잔액 변화 없음', C.accountBalance(incomeState.accounts[0], {
+      months: { '2026-12': { ym: '2026-12', txs: [{ id: 'x1', type: 'income', amount: 7777 }] } }
+    }), 1250000);
+    eq('수입: 계좌별 입금 목록', C.accountIncomes(incomeState.months, 'acc-living').map(function (t) { return [t.id, t.amount, t.dir, t.ym]; }),
+      [['i0', 1000000, 'in', '2026-11'], ['i1', 2500000, 'in', '2026-12'], ['i2', 50000, 'in', '2026-12']]);
+    eq('수입: incomeNet 합계', C.incomeNet(incomeState.months, 'acc-living'), 3550000);
+    eq('수입: 없는 계좌는 0', C.incomeNet(incomeState.months, 'acc-nope'), 0);
+    eq('수입: 계좌 입출금 목록에 수입 포함', C.accountMoves(incomeState.accounts[0], incomeState.months).map(function (m) { return [m.kind, m.amount]; }),
+      [['income', 50000], ['income', 2500000], ['income', 1000000]]);
+    var incSeries = C.accountSeries(incomeState.accounts[0], { months: incomeState.months });
+    eq('수입: 잔액 시계열 마지막 = 잔액', incSeries[incSeries.length - 1].balance, 4800000);
+    eq('수입: 통장 합계에 반영', C.accountsTotal(incomeState.accounts.slice(0, 2), { months: incomeState.months }), 5100000);
+    eq('수입: JSON 백업에도 보존', C.normalizeState(JSON.parse(JSON.stringify(incomeState))).months['2026-12'].txs[0].to, 'acc-living');
+
+    /* 수정·삭제하면 잔액도 따라 움직입니다 */
+    var incEdited = C.normalizeState({
+      months: { '2026-12': { ym: '2026-12', txs: incDec.txs.map(function (t) { return t.id === 'i1' ? Object.assign({}, t, { amount: 3000000 }) : t; }) } },
+      accounts: incomeState.accounts
+    });
+    eq('수입 수정: 금액을 바꾸면 잔액이 따라감', C.accountBalance(incEdited.accounts[0], { months: incEdited.months }), 4300000);
+    var incMoved = C.normalizeState({
+      months: { '2026-12': { ym: '2026-12', txs: [{ id: 'i1', date: '2026-12-01', type: 'income', amount: 2500000, to: 'acc-travel' }] } },
+      accounts: incomeState.accounts
+    });
+    eq('수입 수정: 통장을 옮기면 두 잔액이 함께 바뀜',
+      [C.accountBalance(incMoved.accounts[0], { months: incMoved.months }), C.accountBalance(incMoved.accounts[1], { months: incMoved.months })],
+      [1250000, 2800000]);
+    var incDeleted = C.normalizeState({
+      months: { '2026-12': { ym: '2026-12', txs: [] } },
+      accounts: incomeState.accounts
+    });
+    eq('수입 삭제: 잔액이 원래대로', [C.incomeNet(incDeleted.months, 'acc-living'), C.accountBalance(incDeleted.accounts[0], { months: incDeleted.months })], [0, 1250000]);
+
+    /* 수입·이체·직접 입출금이 한 통장에 섞여도 합이 맞습니다 */
+    var mixState = C.normalizeState({
+      months: {
+        '2026-12': {
+          ym: '2026-12', txs: [
+            { id: 'mi1', date: '2026-12-01', type: 'income', amount: 2500000, to: 'acc-living' },
+            { id: 'mt1', date: '2026-12-10', type: 'transfer', from: 'acc-living', to: 'acc-travel', amount: 1000000, memo: '여행 적립' }
+          ]
+        }
+      },
+      accounts: [
+        { id: 'acc-living', name: '생활비 통장', opening: 100000, entries: [{ id: 'me1', date: '2026-12-02', memo: '장보기', amount: -40000 }] },
+        { id: 'acc-travel', name: '여행 통장', opening: 0, entries: [] }
+      ]
+    });
+    eq('수입+이체+입출금 함께 계산',
+      [C.accountBalance(mixState.accounts[0], { months: mixState.months }), C.accountBalance(mixState.accounts[1], { months: mixState.months })],
+      [1560000, 1000000]);
+    eq('수입+이체: 통장 합계', C.accountsTotal(mixState.accounts, { months: mixState.months }), 2560000);
+    eq('수입+이체: 계좌 입출금 순서(최근 먼저)', C.accountMoves(mixState.accounts[0], mixState.months).map(function (mv) { return mv.kind; }),
+      ['transfer', 'entry', 'income']);
+
+    /* 동기화 비교에도 입금 통장이 그대로 쓰입니다 */
+    if (root.SosoCloud) {
+      var cloudA = C.normalizeState({
+        months: { '2026-12': { ym: '2026-12', txs: [{ id: 'ci1', date: '2026-12-01', type: 'income', amount: 2500000, to: 'acc-living' }] } },
+        accounts: [{ id: 'acc-living', name: '생활비 통장', opening: 0, entries: [] }]
+      });
+      var cloudCopy = JSON.parse(JSON.stringify(cloudA));
+      var cloudOther = JSON.parse(JSON.stringify(cloudA));
+      cloudOther.months['2026-12'].txs[0].to = 'acc-travel';
+      eq('수입: 같은 입금 통장이면 같은 기록', root.SosoCloud.comparable(cloudA), root.SosoCloud.comparable(cloudCopy));
+      ok('수입: 입금 통장이 다르면 다른 기록', root.SosoCloud.comparable(cloudA) !== root.SosoCloud.comparable(cloudOther));
+      var cloudNoTo = JSON.parse(JSON.stringify(cloudA));
+      delete cloudNoTo.months['2026-12'].txs[0].to;
+      ok('수입: 통장 미지정 기록과도 구분', root.SosoCloud.comparable(cloudA) !== root.SosoCloud.comparable(cloudNoTo));
+    }
+
     /* ---------------------------------------------------- 지난달 고정지출 복사 */
     var prev = C.normalizeMonth('2026-11', {
       ym: '2026-11',

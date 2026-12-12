@@ -362,6 +362,11 @@
       tx.from = String(o.from || '');
       tx.to = String(o.to || '');
     }
+    /* 수입 내역은 입금 통장(to)을 남깁니다 — 이체의 받는 계좌와 같은 칸을 씁니다.
+       통장을 고르지 않은 수입은 칸을 만들지 않아 예전 저장 파일과도 그대로 맞습니다. */
+    if (type === 'income' && String(o.to || '')) {
+      tx.to = String(o.to);
+    }
     /* 할부로 나눠 담은 내역이면 회차 정보를 남깁니다(저장·동기화 뒤에도 유지).
        일반 내역에는 이 칸을 만들지 않아 저장 파일이 불필요하게 커지지 않습니다. */
     if (o.inst && num(o.inst.of) > 1) {
@@ -720,15 +725,83 @@
     }, 0);
   }
 
-  /* 계좌 잔액 = 기초 잔액 + 직접 기록한 입출금 + 이체(-/+)
-     opts.months 를 주면 그 달들에 담긴 이체 내역을 함께 셉니다.
+  /* 한 통장으로 들어온 수입(income) 내역 — 입금 통장(to)이 이 계좌인 것만 날짜순으로 모읍니다.
+     통장을 고르지 않은 수입은 어느 잔액에도 넣지 않습니다. */
+  function accountIncomes(months, accountId) {
+    var id = String(accountId || '');
+    var map = (months && typeof months === 'object') ? months : {};
+    var out = [];
+    if (!id) return out;
+    Object.keys(map).sort().forEach(function (key) {
+      var m = map[key] || {};
+      (m.txs || []).forEach(function (t) {
+        if (!t || t.type !== 'income') return;
+        if (String(t.to || '') !== id) return;
+        out.push({
+          id: t.id,
+          ym: key,
+          date: String(t.date || '').slice(0, 10),
+          memo: String(t.memo || ''),
+          category: String(t.category || ''),
+          amount: num(t.amount),
+          dir: 'in',
+          tx: t
+        });
+      });
+    });
+    return out;
+  }
+
+  /* 수입이 이 계좌 잔액에 더한 합계 */
+  function incomeNet(months, accountId) {
+    return accountIncomes(months, accountId).reduce(function (s, t) { return s + t.amount; }, 0);
+  }
+
+  /* 계좌의 모든 입출금 내역 — 직접 기록한 입출금(entry) + 이체 + 수입 입금을 한 목록으로.
+     금액은 통장 입장에서 + (들어옴) / - (나감) 이고, 최근 날짜가 먼저 옵니다. */
+  function accountMoves(acc, months) {
+    var a = acc || {};
+    var out = [];
+    (a.entries || []).forEach(function (e) {
+      var amt = num(e.amount);
+      out.push({
+        id: e.id, date: String(e.date || '').slice(0, 10), memo: String(e.memo || ''),
+        amount: amt, kind: 'entry', dir: amt < 0 ? 'out' : 'in'
+      });
+    });
+    accountTransfers(months, a.id).forEach(function (t) {
+      out.push({
+        id: t.id, ym: t.ym, date: t.date, memo: t.memo,
+        amount: t.dir === 'in' ? t.amount : -t.amount,
+        kind: 'transfer', dir: t.dir, other: t.other
+      });
+    });
+    accountIncomes(months, a.id).forEach(function (t) {
+      out.push({
+        id: t.id, ym: t.ym, date: t.date, memo: t.memo,
+        category: t.category, amount: t.amount, kind: 'income', dir: 'in'
+      });
+    });
+    out.sort(function (x, y) {
+      var d = String(y.date).localeCompare(String(x.date));
+      if (d !== 0) return d;
+      return Math.abs(y.amount) - Math.abs(x.amount);
+    });
+    return out;
+  }
+
+  /* 계좌 잔액 = 기초 잔액 + 직접 기록한 입출금 + 이체(-/+) + 그 통장으로 들어온 수입(+)
+     opts.months 를 주면 그 달들에 담긴 이체·수입 내역을 함께 셉니다.
      opts.cardUsage 를 주면 카드 계좌의 이번 달 사용액을 빼서 '결제 예정' 금액으로 보여 줍니다. */
   function accountBalance(acc, opts) {
     var a = acc || {};
     var o = opts || {};
     var bal = num(a.opening);
     bal += (a.entries || []).reduce(function (s, e) { return s + num(e.amount); }, 0);
-    if (o.months) bal += transferNet(o.months, a.id);
+    if (o.months) {
+      bal += transferNet(o.months, a.id);
+      bal += incomeNet(o.months, a.id);
+    }
     if (o.cardUsage) bal -= Math.abs(num(o.cardUsage));
     return bal;
   }
@@ -749,6 +822,13 @@
           date: t.date,
           amount: t.dir === 'in' ? t.amount : -t.amount,
           memo: '이체 ' + (t.dir === 'in' ? '받음' : '보냄') + (t.memo ? ' · ' + t.memo : '')
+        });
+      });
+      accountIncomes(o.months, a.id).forEach(function (t) {
+        moves.push({
+          date: t.date,
+          amount: t.amount,
+          memo: '수입' + (t.memo ? ' · ' + t.memo : (t.category ? ' · ' + t.category : ''))
         });
       });
     }
@@ -1392,6 +1472,7 @@
     ACCOUNT_KINDS: ACCOUNT_KINDS, ACCOUNT_KIND_LABEL: ACCOUNT_KIND_LABEL,
     normalizeAccountKind: normalizeAccountKind, accountKindLabel: accountKindLabel,
     accountTransfers: accountTransfers, transferNet: transferNet, cardUsage: cardUsage,
+    accountIncomes: accountIncomes, incomeNet: incomeNet, accountMoves: accountMoves,
     INSTALLMENT_MONTHS: INSTALLMENT_MONTHS,
     INSTALLMENT_MIN: INSTALLMENT_MIN, INSTALLMENT_MAX: INSTALLMENT_MAX,
     instMonths: instMonths, instAmounts: instAmounts, instLabel: instLabel,
