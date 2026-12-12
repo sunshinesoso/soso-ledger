@@ -1231,6 +1231,10 @@
      - 이미 만들어 둔 다음 달들: 같은 이름 그룹이 있으면 그 그룹에도 항목을 넣어(실지출 0)
        다음 달부터도 같은 지출일자로 이어지게 합니다. 없던 그룹은 다음 달에 만들지 않습니다.
      반환: { ym, group, item, months: [반영한 달], created } */
+  /* 내역 입력에서 ‘매달 나가는 고정지출에도 등록’을 챌 때 부릅니다.
+     입력한 달(ym)에는 그룹이 없으면 만들고, 그 뒤에 이미 열려 있는 달에도
+     같은 이름의 그룹이 없으면 만들어 항목을 이어 줍니다(v1.6.14).
+     뒤 달의 항목은 예상만 넣고 실지출은 0으로 둡니다. */
   function registerFixedFromTx(months, opts) {
     var o = opts || {};
     var map = (months && typeof months === 'object') ? months : {};
@@ -1252,7 +1256,7 @@
         if (!g && x && String(x.name == null ? '' : x.name).trim() === groupName) g = x;
       });
       if (!g) {
-        if (!isCurrent) return false;   /* 다음 달에는 이미 있는 그룹에만 넣습니다 */
+        /* 뒤 달에도 그룹이 없으면 만들어서 이어 줍니다(11월에 등록한 고정지출이 12월에 비치지 않도록) */
         g = { id: uid('g'), name: groupName, items: [] };
         groups.push(g);
       }
@@ -1290,7 +1294,8 @@
     Object.keys(map).sort().forEach(function (k) {
       if (!isYM(k) || k <= ym) return;
       var m = map[k];
-      if (!m || !Array.isArray(m.fixedGroups) || !m.fixedGroups.length) return;
+      /* 이미 열려 있는 앞으로의 달에만 이어 줍니다(아직 없는 달을 새로 만들지는 않음) */
+      if (!m || typeof m !== 'object') return;
       if (apply(m, false)) touched.push(k);
     });
     return { ym: ym, group: groupName, item: name, months: touched, created: created };

@@ -277,7 +277,7 @@
       mode: quickRequested() && !receiptRequested() ? 'quick' : 'normal',
       quick: quickDefaults(savedUI),
       filter: { q: '', type: 'all', cat: 'all', hideFixed: true },
-      /* 고정지출 보기 방식 — 'group'(지출 그룹별) / 'method'(결제 수단별) */
+      /* 고정지출 보기 방식 — 'group'(카테고리별, 저장 값은 예전 그대로) / 'method'(결제 수단별) */
       fixedView: savedUI.fixedView === 'method' ? 'method' : 'group',
       receipt: null,
       dayDate: null
@@ -483,8 +483,8 @@
         if (!it.actual) return;
         rows.push({
           kind: 'fixed', date: it.day ? C.dateStr(m.ym, Math.min(it.day, C.daysInMonth(m.ym))) : '',
-          category: it.category, memo: it.name, method: g.name,
-          amount: it.actual, type: 'expense', group: g.name
+          category: it.category, memo: it.name, method: it.method || g.name,
+          amount: it.actual, type: 'expense', group: fixedCategoryName(it)
         });
       });
     });
@@ -630,8 +630,8 @@
   function fixedItemRow(g, it, opts) {
     var o = opts || {};
     var dayLabel = it.day ? C.fixedDayLabel(it.day) : '';
-    /* 결제 수단별 보기에서는 어느 지출 그룹의 항목인지도 함께 보여 줍니다 */
-    var tags = (o.groupBadge ? '<span class="fixed-group-badge">' + esc(g.name) + '</span>' : '') +
+    /* v1.6.14 — 고정지출의 지출 그룹 = 카테고리. 결제 수단별 보기에서는 그 항목의 카테고리를 보여 줍니다 */
+    var tags = (o.groupBadge ? '<span class="fixed-group-badge">' + esc(fixedCategoryName(it)) + '</span>' : '') +
       (dayLabel ? '<span class="fixed-day-badge">' + esc(dayLabel) + '</span>' : '');
     return '<div class="gi-row">' +
       '<button type="button" class="gi-name' + (o.groupBadge ? ' stacked' : '') + '" data-action="edit-item" data-gid="' + esc(g.id) + '" data-iid="' + esc(it.id) + '" title="항목 수정">' +
@@ -663,34 +663,6 @@
     persist();
     refreshFixedNumbers();
     if (wasExpr) toast(it.name + ' ' + (key === 'expected' ? '예상지출' : '실지출') + ' ' + C.won(val) + '원으로 합산했습니다');
-  }
-
-  function groupCard(g) {
-    var over = g.expected > 0 && g.actual > g.expected;
-    var empty = !g.expected && !g.actual;
-    var headSum = empty ? '<span class="muted tiny">입력 전</span>'
-      : (over
-        ? '<span class="over">▲ ' + C.won(g.actual - g.expected) + ' 초과</span>'
-        : (g.expected === g.actual
-          ? '<span class="muted tiny">예상과 동일</span>'
-          : '<span>▼ ' + C.won(g.expected - g.actual) + ' 남음</span>'));
-    return '<section class="group-card">' +
-      '<header><span class="gname">' + esc(g.name) + '</span>' +
-      '<span class="gsum" id="gh-' + esc(g.id) + '">' + headSum + '</span></header>' +
-      '<div class="group-items">' +
-      '<div class="gi-row gi-head"><span>항목</span><span>예상</span><span>실지출</span><span></span></div>' +
-      (g.items.length ? g.items.map(function (it) { return fixedItemRow(g, it); }).join('') : '<div class="empty-note tiny">항목이 없습니다. 아래에서 추가하세요.</div>') +
-      '</div>' +
-      '<div class="group-foot" id="gf-' + esc(g.id) + '">' +
-      '<span>소계 ' + g.items.length + '개</span>' +
-      '<span>예상 ' + C.won(g.expected) + ' · 실지출 ' + C.won(g.actual) +
-      ' <b class="' + (over ? 'neg' : 'muted') + '">' + (over ? '▲' : '') + ' ' + C.won(g.actual - g.expected) + '</b></span>' +
-      '</div>' +
-      '<footer><div class="inline-actions">' +
-      '<button type="button" class="btn sm" data-action="add-item" data-gid="' + esc(g.id) + '">＋ 항목</button>' +
-      '<button type="button" class="btn sm ghost" data-action="del-group" data-gid="' + esc(g.id) + '">그룹 삭제</button>' +
-      '</div></footer>' +
-      '</section>';
   }
 
   /* ---------------------------------------------------------------- 결제 수단별 보기 */
@@ -763,7 +735,7 @@
       '<div class="mh-meta" id="mm-' + idx + '">' + fixedMethodMeta(t) + '</div>' +
       '</header>' +
       '<div class="group-items">' +
-      '<div class="gi-row gi-head"><span>항목 (그룹 · 일자)</span><span>예상</span><span>실지출</span><span></span></div>' +
+      '<div class="gi-row gi-head"><span>항목 (카테고리 · 일자)</span><span>예상</span><span>실지출</span><span></span></div>' +
       rows +
       '</div></section>';
   }
@@ -773,10 +745,75 @@
     return '<section class="card method-guide">' +
       '<div class="card-head"><h2>두 가지 보기 방식 안내</h2></div>' +
       '<ol class="method-guide-list">' +
-      '<li><b>지출 그룹별</b> — 기준처럼 주거·통신·보험 등 그룹별로 확인합니다.</li>' +
+      '<li><b>카테고리별</b> — 항목의 카테고리(＝지출 그룹)별로 묶어 확인합니다. 카테고리를 바꾸면 그 카테고리 카드로 바로 옮겨 갑니다.</li>' +
       '<li><b>결제 수단별</b> — 등록된 카드·통장, 현금별로 묶어서 카드값/통장값 고정지출의 예상·실지출 합계를 한눈에 확인합니다.</li>' +
-      '<li>두 보기 모두에서 예상·실지출 금액을 바로 수정할 수 있고, 항목 수정(✎)에서 결제 수단·지출 일자를 바꿀 수 있습니다.</li>' +
+      '<li>두 보기 모두에서 예상·실지출 금액을 바로 수정할 수 있고, 항목 수정(✎)에서 카테고리·결제 수단·지출 일자를 바꿀 수 있습니다.</li>' +
       '</ol></section>';
+  }
+
+  /* ---------------------------------------------------------------- 카테고리별 보기 (v1.6.14) */
+  /* 고정지출의 ‘지출 그룹’을 ‘카테고리’와 하나로 봅니다.
+     저장 구조(m.fixedGroups)는 기존 기록·결제 수단별 보기·다음 달 이어받기를 위해 그대로 두고,
+     화면에서는 모든 그룹의 항목을 항목의 카테고리(it.category) 기준으로 다시 묶어 보여 줍니다.
+     항목을 저장할 때 카테고리를 바꾸면 그 카테고리와 같은 이름의 그룹으로 옮겨 담습니다. */
+  function fixedCategoryName(it) {
+    var c = String((it && it.category) == null ? '' : it.category).trim();
+    if (!c || c === C.FIXED_CATEGORY) return '기타';
+    return c;
+  }
+
+  function fixedCategoryBuckets(groups) {
+    var map = {}, order = [];
+    (groups || []).forEach(function (g) {
+      (g.items || []).forEach(function (it) {
+        var key = fixedCategoryName(it);
+        if (!map[key]) { map[key] = { key: key, name: key, items: [] }; order.push(key); }
+        map[key].items.push({ g: g, it: it });
+      });
+    });
+    /* 순서: 지출 카테고리 순서(식비 → … → 기타), 그 밖의 이름은 가나다순 */
+    order.sort(function (a, b) {
+      var ia = C.EXPENSE_CATEGORIES.indexOf(a), ib = C.EXPENSE_CATEGORIES.indexOf(b);
+      if (ia < 0) ia = 900;
+      if (ib < 0) ib = 900;
+      if (ia !== ib) return ia - ib;
+      return a.localeCompare(b, 'ko');
+    });
+    return order.map(function (k) { return map[k]; });
+  }
+
+  function fixedCategoryTotals(bucket) {
+    var expected = 0, actual = 0;
+    (bucket.items || []).forEach(function (x) { expected += x.it.expected; actual += x.it.actual; });
+    return {
+      expected: expected, actual: actual, diff: expected - actual, count: (bucket.items || []).length,
+      over: expected > 0 && actual > expected
+    };
+  }
+
+  function categorySumText(t) {
+    return '예상 ' + C.won(t.expected) + ' · 실 ' + C.won(t.actual) +
+      (t.over ? ' <b class="over">▲</b>' : '');
+  }
+
+  function categoryCard(bucket, idx) {
+    var t = fixedCategoryTotals(bucket);
+    var rows = bucket.items.length
+      ? bucket.items.map(function (x) { return fixedItemRow(x.g, x.it); }).join('')
+      : '<div class="empty-note tiny">항목이 없습니다. 아래에서 추가하세요.</div>';
+    return '<section class="group-card category-card">' +
+      '<header><span class="gname">' + esc(bucket.name) + '</span>' +
+      '<span class="gsum" id="ch-' + idx + '">' + categorySumText(t) + '</span></header>' +
+      '<div class="group-items">' +
+      '<div class="gi-row gi-head"><span>항목 · 지출 일자</span><span>예상</span><span>실지출</span><span></span></div>' +
+      rows +
+      '</div>' +
+      '<div class="group-foot" id="cf-' + idx + '"><span>소계 ' + t.count + '개</span>' +
+      '<span>' + fixedDiffBadge(t.expected, t.actual) + '</span></div>' +
+      '<footer><div class="inline-actions">' +
+      '<button type="button" class="btn sm" data-action="add-item-cat" data-cat="' + esc(bucket.name) + '">＋ 이 카테고리에 항목 추가</button>' +
+      '</div></footer>' +
+      '</section>';
   }
 
   function fixedSummaryHTML(ft) {
@@ -810,23 +847,25 @@
     var ft = C.fixedTotals(m);
     var methodView = ui.fixedView === 'method';
     var buckets = fixedMethodBuckets(ft.groups);
+    var cats = fixedCategoryBuckets(ft.groups);
     var note = methodView
       ? ('결제 수단 ' + buckets.length + '개 · 항목 ' + ft.itemCount + '개 · 예상 합계 ' + C.won(ft.expected) + '원')
-      : ('그룹 ' + ft.groups.length + '개 · 항목 ' + ft.itemCount + '개 · 초과 ' + ft.overCount + '개');
-    var emptyNote = '<div class="card empty-note">아직 고정지출 그룹이 없습니다. “지난달 고정지출 불러오기”로 지난달 구조를 가져오거나 그룹을 추가해 보세요.</div>';
+      : ('카테고리 ' + cats.length + '개 · 항목 ' + ft.itemCount + '개 · 초과 ' + ft.overCount + '개');
+    var emptyNote = '<div class="card empty-note">아직 고정지출 항목이 없습니다. “지난달 고정지출 불러오기”로 지난달 구조를 가져오거나, 아래 버튼으로 항목을 추가해 보세요.' +
+      '<div style="margin-top:10px"><button type="button" class="btn sm primary" data-action="add-item-cat" data-cat="기타">＋ 항목 추가</button></div></div>';
     return '<section class="card">' +
       '<div class="card-head"><h2>' + C.parseYM(m.ym).month + '월 고정지출 (예상 vs 실지출)</h2>' +
       '<div class="filters">' +
       '<button type="button" class="btn sm" data-action="clear-fixed-actual">🧹 실지출만 비우기</button>' +
       '<button type="button" class="btn sm" data-action="copy-prev">↺ 지난달 고정지출 불러오기</button>' +
-      '<button type="button" class="btn sm" data-action="add-group">＋ 그룹 추가</button>' +
       '</div></div>' +
-      '<div class="tiny muted" style="margin-bottom:10px">실지출이 예상보다 크면 빨간색으로 표시됩니다. 예상이 비어 있는(0원) 항목은 초과 판정에서 빠집니다. 금액 칸에 <b>120000+45000</b>처럼 +로 이어 적으면 합산됩니다.</div>' +
+      '<div class="tiny muted" style="margin-bottom:10px">실지출이 예상보다 크면 빨간색으로 표시됩니다. 예상이 비어 있는(0원) 항목은 초과 판정에서 빠집니다. 금액 칸에 <b>120000+45000</b>처럼 +로 이어 적으면 합산됩니다. ' +
+      '<b>카테고리가 곳 고정지출 그룹</b>이라, 항목의 카테고리를 바꾸면 그 카테고리 카드로 바로 옮겨 갑니다.</div>' +
       fixedSummaryHTML(ft) +
-      /* 보기 방식 전환 — 지출 그룹별 / 결제 수단별 */
+      /* 보기 방식 전환 — 카테고리별 / 결제 수단별 */
       '<div class="fixed-view-row">' +
       '<div class="seg fixed-view-switch" role="group" aria-label="고정지출 보기 방식">' +
-      '<button type="button" data-action="fixed-view" data-value="group" aria-pressed="' + (!methodView) + '">지출 그룹별</button>' +
+      '<button type="button" data-action="fixed-view" data-value="group" aria-pressed="' + (!methodView) + '">카테고리별</button>' +
       '<button type="button" data-action="fixed-view" data-value="method" aria-pressed="' + methodView + '">결제 수단별</button>' +
       '</div>' +
       '<span class="fixed-view-note" id="fixedViewNote">' + esc(note) + '</span>' +
@@ -836,8 +875,8 @@
         ? (buckets.length
           ? '<section class="groups-grid method-grid">' + buckets.map(methodCard).join('') + '</section>' + fixedMethodGuide()
           : emptyNote)
-        : (ft.groups.length
-          ? '<section class="groups-grid">' + ft.groups.map(groupCard).join('') + '</section>'
+        : (cats.length
+          ? '<section class="groups-grid">' + cats.map(categoryCard).join('') + '</section>'
           : emptyNote));
   }
 
@@ -1463,12 +1502,10 @@
   /* 사용자가 직접 고친 칸은 메모·날짜를 따라가지 않습니다 */
   var txFixedTouched = { name: false, day: false };
 
-  /* 내역 입력의 ‘매달 나가는 고정지출에도 등록’ 블록 (지출일 때만 보임) */
+  /* 내역 입력의 ‘매달 나가는 고정지출에도 등록’ 블록 (지출일 때만 보임)
+     v1.6.14 — 위에서 고른 카테고리가 그대로 고정지출의 카테고리(＝그룹)가 되므로,
+     고정지출 그룹·새 그룹 이름 칸은 없애고 ‘매달 지출 일자’와 ‘항목명’만 받습니다. */
   function txFixedBlockHTML(m, date, memoVal, type) {
-    var groups = (m.fixedGroups || []);
-    var groupOpts = groups.map(function (g) {
-      return '<option value="' + esc(g.id) + '">' + esc(g.name) + '</option>';
-    }).join('') + '<option value="__new__">＋ 새 그룹 만들기</option>';
     var daySel = C.normalizeFixedDay(String(date || C.todayStr()).slice(8, 10));
     var dayOpts = '';
     for (var d = 1; d <= 31; d++) {
@@ -1480,16 +1517,12 @@
       '<span>매달 나가는 고정지출에도 등록</span></label>' +
       '<div class="tx-fixed-body" id="txFixedBody" hidden>' +
       '<div class="form-grid">' +
-      '<div class="field"><label for="txFixedGroup">고정지출 그룹</label>' +
-      '<select id="txFixedGroup" data-action="tx-fixed-group">' + groupOpts + '</select></div>' +
       '<div class="field"><label for="txFixedDay">매달 지출 일자</label>' +
       '<select id="txFixedDay" data-action="tx-fixed-day">' + dayOpts + '</select></div>' +
-      '<div class="field full" id="txFixedNewGroupField" hidden><label for="txFixedNewGroup">새 그룹 이름</label>' +
-      '<input id="txFixedNewGroup" type="text" placeholder="예: 구독·통신"></div>' +
-      '<div class="field full"><label for="txFixedName">고정지출 항목명</label>' +
+      '<div class="field"><label for="txFixedName">고정지출 항목명</label>' +
       '<input id="txFixedName" type="text" data-action="tx-fixed-name" value="' + esc(memoVal || '') + '" placeholder="예: 넷플릭스"></div>' +
       '</div>' +
-      '<div class="tx-hint">이번 달 실지출에도 반영되고, 다음 달부터 설정한 지출 일자와 함께 유지돼요.</div>' +
+      '<div class="tx-hint">위에서 고른 카테고리가 그대로 고정지출 카테고리(그룹)가 돼요. 입력한 달에는 실지출까지 반영되고, 그 뒤 달에도 지출 일자와 함께 이어집니다.</div>' +
       '</div></div>';
   }
 
@@ -1502,10 +1535,8 @@
     if (d) sel.value = String(d);
   }
 
-  /* 체크했을 때의 기본값 — 그룹은 첫 그룹, 항목명은 내용 칸 값, 날짜는 날짜 칸의 일 */
+  /* 체크했을 때의 기본값 — 항목명은 내용 칸 값, 날짜는 날짜 칸의 일 */
   function syncTxFixedDefaults() {
-    var gsel = document.getElementById('txFixedGroup');
-    if (gsel && !gsel.value && gsel.options.length) gsel.value = gsel.options[0].value;
     var daySel = document.getElementById('txFixedDay');
     var dateEl = document.getElementById('txDate');
     if (daySel && !txFixedTouched.day && dateEl) {
@@ -1515,8 +1546,6 @@
     var nameEl = document.getElementById('txFixedName');
     var memoEl = document.getElementById('txMemo');
     if (nameEl && !txFixedTouched.name && memoEl) nameEl.value = memoEl.value;
-    var ngField = document.getElementById('txFixedNewGroupField');
-    if (gsel && ngField) ngField.hidden = gsel.value !== '__new__';
   }
 
   function openTxModal(opts) {
@@ -1811,26 +1840,14 @@
     var patch = { date: date, type: type, category: category, memo: memo, amount: amount, method: method, source: 'manual' };
     if (type === 'income' && toAcc) patch.to = toAcc;
 
-    /* ☑ 매달 나가는 고정지출에도 등록 — 이번 달 실지출 + 다음 달부터 이어질 고정지출 */
+    /* ☑ 매달 나가는 고정지출에도 등록 — 위에서 고른 카테고리가 그대로 고정지출의 카테고리·그룹이 됩니다 */
     var fixedOpt = null;
     var fixedEl = document.getElementById('txFixed');
     if (type === 'expense' && fixedEl && fixedEl.checked) {
-      var gsel = document.getElementById('txFixedGroup');
-      var gval = gsel ? gsel.value : '';
-      var groupName = '';
-      if (gval === '__new__' || !gval) {
-        var ng = document.getElementById('txFixedNewGroup');
-        groupName = ng ? ng.value.trim() : '';
-        if (!groupName) { toast('새 고정지출 그룹 이름을 입력해 주세요'); return; }
-      } else {
-        var gg = (m.fixedGroups || []).filter(function (x) { return x.id === gval; })[0] ||
-          ((state.months[ui.ym] || {}).fixedGroups || []).filter(function (x) { return x.id === gval; })[0];
-        groupName = gg ? gg.name : '';
-      }
       var fnameEl = document.getElementById('txFixedName');
       fixedOpt = {
         ym: date.slice(0, 7),
-        groupName: groupName,
+        groupName: category,
         name: (fnameEl && fnameEl.value.trim()) || memo || '고정지출',
         day: txFixedDayValue(),
         amount: amount,
@@ -1846,7 +1863,12 @@
     } else {
       m.txs.push(Object.assign({ id: C.uid('tx') }, patch));
     }
-    var fixedInfo = fixedOpt ? C.registerFixedFromTx(state.months, fixedOpt) : null;
+    var fixedInfo = null;
+    if (fixedOpt) {
+      /* 11월 날짜로 입력해도 그 달이 먼저 열려 있어야 고정지출이 들어갑니다 */
+      ensureMonth(fixedOpt.ym);
+      fixedInfo = C.registerFixedFromTx(state.months, fixedOpt);
+    }
     var fixedNote = fixedInfo ? ' · 고정지출 “' + fixedInfo.group + '”에도 넣었어요' : '';
     ui.ym = date.slice(0, 7);
     setMonth(ensureMonth(ui.ym));
@@ -2538,7 +2560,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.6.13 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.6.14 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }
@@ -3148,20 +3170,27 @@
   }
 
   /* ---------------------------------------------------------------- 고정지출 모달 */
-  function openGroupModal() {
-    openModal(modalShell('고정지출 그룹 추가',
-      '<div class="field"><label for="groupName">그룹 이름 (카드·통장)</label>' +
-      '<input id="groupName" type="text" placeholder="예: 국민카드, 농협7020"></div>' +
-      '<div class="card-sub">그룹을 만들고 항목을 추가하면 예상·실지출을 비교할 수 있어요.</div>',
-      '<button type="button" class="btn" data-action="close-modal">취소</button>' +
-      '<button type="button" class="btn primary" data-action="group-save">추가</button>', 'narrow'));
+  /* 항목 추가·수정 모달 (v1.6.14 — 고정지출 그룹 = 카테고리)
+     예전에는 ‘지출 그룹’을 따로 골랐지만, 지금은 카테고리만 골라 저장합니다.
+     저장할 때 카테고리와 같은 이름의 그룹으로 옮겨 담기 때문에, 카테고리를 바꾸면
+     화면의 카테고리 카드로 바로 옮겨 갑니다. */
+  function fixedFindItem(m, iid) {
+    var hit = null;
+    ((m && m.fixedGroups) || []).forEach(function (g) {
+      (g.items || []).forEach(function (x) { if (!hit && iid && x && x.id === iid) hit = { g: g, it: x }; });
+    });
+    return hit;
   }
 
-  function openItemModal(gid, iid) {
+  function openItemModal(gid, iid, opts) {
+    var o = opts || {};
     var m = ensureMonth(ui.ym);
-    var g = m.fixedGroups.filter(function (x) { return x.id === gid; })[0];
-    if (!g) return;
-    var it = iid ? g.items.filter(function (x) { return x.id === iid; })[0] : null;
+    var found = iid ? fixedFindItem(m, iid) : null;
+    var it = found ? found.it : null;
+    var curCat = it ? fixedCategoryName(it) : (String(o.category || '').trim() || '기타');
+    if (curCat === C.FIXED_CATEGORY) curCat = '기타';
+    var catList = C.EXPENSE_CATEGORIES.slice();
+    if (catList.indexOf(curCat) < 0) catList.push(curCat);
     /* 결제 수단 — 내역 입력과 같은 목록(카드/통장/현금/직접 입력)을 쓰고, 비용은 미지정으로 둡니다 */
     var methodVal = it ? String(it.method == null ? '' : it.method).trim() : '';
     var methodOpts = txMethodOptions();
@@ -3170,9 +3199,9 @@
     var customMethod = methodInList ? '' : methodVal;
     var body = '<div class="form-grid">' +
       '<div class="field full"><label for="itemName">항목 이름</label><input id="itemName" type="text" value="' + esc(it ? it.name : '') + '" placeholder="예: 폰3+TV+인터넷"></div>' +
-      '<div class="field"><label for="itemCat">카테고리</label><select id="itemCat">' +
-      C.EXPENSE_CATEGORIES.map(function (c) {
-        return '<option value="' + esc(c) + '"' + ((it ? it.category : '고정지출') === c ? ' selected' : '') + '>' + esc(c) + '</option>';
+      '<div class="field"><label for="itemCat">카테고리 (고정지출 그룹으로 바로 연결)</label><select id="itemCat">' +
+      catList.map(function (c) {
+        return '<option value="' + esc(c) + '"' + (curCat === c ? ' selected' : '') + '>' + esc(c) + '</option>';
       }).join('') + '</select></div>' +
       '<div class="field"><label for="itemDay">매달 지출 일자</label><select id="itemDay">' +
       '<option value="">선택 안 함</option>' +
@@ -3199,11 +3228,12 @@
       '<div class="field"><label for="itemExpected">예상지출</label><input id="itemExpected" type="text" inputmode="text" value="' + (it && it.expected ? C.won(it.expected) : '') + '" placeholder="0" title="120000+45000 처럼 +로 이어 적으면 합산됩니다"></div>' +
       '<div class="field"><label for="itemActual">실지출</label><input id="itemActual" type="text" inputmode="text" value="' + (it ? (it.actual ? C.won(it.actual) : '') : '') + '" placeholder="0" title="120000+45000 처럼 +로 이어 적으면 합산됩니다"></div>' +
       '<div class="field full"><label><input type="checkbox" id="itemSaving" ' + (it && it.kind === 'saving' ? 'checked' : '') + '> 저축 항목 (저축·도약계좌 KPI에 포함)</label></div>' +
-      '</div>';
-    var footer = (it ? '<button type="button" class="btn danger" data-action="item-delete" data-gid="' + esc(gid) + '" data-iid="' + esc(iid) + '">삭제</button>' : '') +
+      '</div>' +
+      '<div class="card-sub" style="margin-top:8px">카테고리를 바꾸면 저장한 뒤 그 카테고리 카드로 바로 옮겨 갑니다.</div>';
+    var footer = (it ? '<button type="button" class="btn danger" data-action="item-delete" data-iid="' + esc(it.id) + '">삭제</button>' : '') +
       '<button type="button" class="btn" data-action="close-modal">취소</button>' +
-      '<button type="button" class="btn primary" data-action="item-save" data-gid="' + esc(gid) + '" data-iid="' + (iid ? esc(iid) : '') + '">저장</button>';
-    openModal(modalShell((it ? '항목 수정' : '항목 추가') + ' · ' + g.name, body, footer));
+      '<button type="button" class="btn primary" data-action="item-save" data-iid="' + (it ? esc(it.id) : '') + '">저장</button>';
+    openModal(modalShell((it ? '항목 수정' : '항목 추가'), body, footer));
   }
 
   /* ---------------------------------------------------------------- 캘린더 날짜 */
@@ -3215,7 +3245,7 @@
     C.fixedTotals(m).groups.forEach(function (g) {
       g.items.forEach(function (it) {
         if (!it.actual) return;
-        if ((C.fixedDayOfMonth(it.day, m.ym) || 1) === day.day) fixedItems.push({ name: it.name, amount: it.amount, group: g.name, category: it.category });
+        if ((C.fixedDayOfMonth(it.day, m.ym) || 1) === day.day) fixedItems.push({ name: it.name, amount: it.amount, group: fixedCategoryName(it), category: it.category });
       });
     });
     var list = day.txs.map(function (t) {
@@ -3366,6 +3396,18 @@
         if (mm) mm.textContent = fixedMethodMeta(t);
       });
     }
+    /* 카테고리별 보기: 항목 금액을 고치면 그 카테고리 카드의 합계·배지도 바로 반영합니다 */
+    if (noteEl && ui.fixedView !== 'method') {
+      var cats = fixedCategoryBuckets(ft.groups);
+      noteEl.textContent = '카테고리 ' + cats.length + '개 · 항목 ' + ft.itemCount + '개 · 초과 ' + ft.overCount + '개';
+      cats.forEach(function (b, i) {
+        var ct = fixedCategoryTotals(b);
+        var ch = document.getElementById('ch-' + i);
+        var cf = document.getElementById('cf-' + i);
+        if (ch) ch.innerHTML = categorySumText(ct);
+        if (cf) cf.innerHTML = '<span>소계 ' + ct.count + '개</span><span>' + fixedDiffBadge(ct.expected, ct.actual) + '</span>';
+      });
+    }
   }
 
   /* 영수증 사진 선택: 카메라·앨범 input 은 본문 밖(#filePickRoot)에 한 벌씩만 있어
@@ -3401,7 +3443,7 @@
       case 'year-next': ui.year += 1; render(); break;
       case 'goto-fixed': go('fixed'); break;
       case 'toggle-fixed': ui.filter.hideFixed = !ui.filter.hideFixed; render(); break;
-      /* 고정지출 보기 방식 — 지출 그룹별 / 결제 수단별 */
+      /* 고정지출 보기 방식 — 카테고리별 / 결제 수단별 */
       case 'fixed-view': {
         var fv = el.getAttribute('data-value') === 'method' ? 'method' : 'group';
         if (ui.fixedView === fv) break;
@@ -3649,31 +3691,18 @@
         if (target.fixedGroups.length && !window.confirm('이번 달 고정지출 목록을 지난달 구조로 바꿀까요? (이번 달 실지출 입력은 지워집니다)')) break;
         state.months[ui.ym] = C.copyFixedStructure(prev, target, 'replace');
         persist(); render();
-        toast('지난달 고정지출 ' + state.months[ui.ym].fixedGroups.length + '개 그룹을 불러왔습니다');
+        toast('지난달 고정지출 ' + state.months[ui.ym].fixedGroups.length + '개 묶음을 불러왔습니다');
         break;
       }
-      case 'add-group': openGroupModal(); break;
-      case 'group-save': {
-        var gname = document.getElementById('groupName').value.trim();
-        if (!gname) { toast('그룹 이름을 입력해 주세요'); break; }
-        var mg = ensureMonth(ui.ym);
-        mg.fixedGroups.push({ id: C.uid('g'), name: gname, items: [] });
-        setMonth(mg); closeModal(); render(); toast('그룹을 추가했습니다');
+      case 'add-item': {
+        /* 예전 그룹 카드의 ‘항목’ 버튼 — 그 그룹 이름을 카테고리 기본값으로 씁니다 */
+        var ag = ensureMonth(ui.ym).fixedGroups.filter(function (g) { return g.id === el.getAttribute('data-gid'); })[0];
+        openItemModal(null, null, { category: ag ? ag.name : '기타' });
         break;
       }
-      case 'del-group': {
-        var dg = el.getAttribute('data-gid');
-        var mgd = ensureMonth(ui.ym);
-        var gnameDel = (mgd.fixedGroups.filter(function (g) { return g.id === dg; })[0] || {}).name || '그룹';
-        if (!window.confirm('“' + gnameDel + '” 그룹과 항목을 삭제할까요?')) break;
-        mgd.fixedGroups = mgd.fixedGroups.filter(function (g) { return g.id !== dg; });
-        setMonth(mgd); render(); toast('그룹을 삭제했습니다');
-        break;
-      }
-      case 'add-item': openItemModal(el.getAttribute('data-gid'), null); break;
+      case 'add-item-cat': openItemModal(null, null, { category: el.getAttribute('data-cat') || '기타' }); break;
       case 'edit-item': openItemModal(el.getAttribute('data-gid'), el.getAttribute('data-iid')); break;
       case 'item-save': {
-        var gid = el.getAttribute('data-gid');
         var iid = el.getAttribute('data-iid');
         var name = document.getElementById('itemName').value.trim();
         if (!name) { toast('항목 이름을 입력해 주세요'); break; }
@@ -3687,9 +3716,10 @@
             methodVal = String(mSel.value || '').trim();
           }
         }
+        var catNext = document.getElementById('itemCat').value || '기타';
         var data = {
           name: name,
-          category: document.getElementById('itemCat').value,
+          category: catNext,
           day: C.normalizeFixedDay(document.getElementById('itemDay').value),
           method: methodVal,
           expected: C.sumExpr(document.getElementById('itemExpected').value),
@@ -3697,31 +3727,48 @@
           kind: document.getElementById('itemSaving').checked ? 'saving' : 'fixed'
         };
         var mgi = ensureMonth(ui.ym);
-        var grp = mgi.fixedGroups.filter(function (g) { return g.id === gid; })[0];
-        if (!grp) break;
-        if (iid) {
-          grp.items = grp.items.map(function (it) { return it.id === iid ? Object.assign({}, it, data) : it; });
-        } else {
-          grp.items.push(Object.assign({ id: C.uid('i') }, data));
+        /* 카테고리 = 고정지출 그룹 — 같은 이름의 그룹이 없으면 그 자리에서 만듭니다 */
+        var grp = null;
+        (mgi.fixedGroups || []).forEach(function (g) { if (!grp && g && String(g.name || '').trim() === catNext) grp = g; });
+        if (!grp) {
+          grp = { id: C.uid('g'), name: catNext, items: [] };
+          mgi.fixedGroups.push(grp);
         }
-        setMonth(mgi); closeModal(); render(); toast('항목을 저장했습니다');
+        /* 수정이면 원래 있던 그룹에서 빼서 옮깁니다(카테고리를 바꾼 경우 바로 그 카드로 이동) */
+        var prevCat = '';
+        if (iid) {
+          mgi.fixedGroups.forEach(function (g) {
+            var keep = [];
+            (g.items || []).forEach(function (x) {
+              if (x && x.id === iid) { prevCat = fixedCategoryName(x); return; }
+              keep.push(x);
+            });
+            g.items = keep;
+          });
+        }
+        if (!Array.isArray(grp.items)) grp.items = [];
+        grp.items.push(Object.assign({ id: iid || C.uid('i') }, data));
+        setMonth(mgi); closeModal(); render();
+        toast(prevCat && prevCat !== catNext
+          ? '항목을 저장했어요 — “' + catNext + '” 카테고리로 옮겼습니다'
+          : '항목을 저장했습니다');
         break;
       }
       case 'item-delete': {
-        var gid2 = el.getAttribute('data-gid'), iid2 = el.getAttribute('data-iid');
+        var iid2 = el.getAttribute('data-iid');
         var mdi = ensureMonth(ui.ym);
-        var g2 = mdi.fixedGroups.filter(function (g) { return g.id === gid2; })[0];
-        if (!g2) break;
-        g2.items = g2.items.filter(function (it) { return it.id !== iid2; });
+        var found2 = fixedFindItem(mdi, iid2);
+        if (!found2) break;
+        found2.g.items = found2.g.items.filter(function (it) { return it.id !== iid2; });
         setMonth(mdi); closeModal(); render(); toast('항목을 삭제했습니다');
         break;
       }
       case 'del-item': {
-        var gid3 = el.getAttribute('data-gid'), iid3 = el.getAttribute('data-iid');
+        var iid3 = el.getAttribute('data-iid');
         var md3 = ensureMonth(ui.ym);
-        var g3 = md3.fixedGroups.filter(function (g) { return g.id === gid3; })[0];
-        if (!g3) break;
-        g3.items = g3.items.filter(function (it) { return it.id !== iid3; });
+        var found3 = fixedFindItem(md3, iid3);
+        if (!found3) break;
+        found3.g.items = found3.g.items.filter(function (it) { return it.id !== iid3; });
         setMonth(md3); render(); toast('항목을 삭제했습니다');
         break;
       }
@@ -3951,11 +3998,6 @@
         var tgl = el.closest ? el.closest('.tx-fixed-toggle') : null;
         if (tgl) tgl.classList.toggle('on', !!el.checked);
         if (el.checked) syncTxFixedDefaults();
-        break;
-      }
-      case 'tx-fixed-group': {
-        var ngField = document.getElementById('txFixedNewGroupField');
-        if (ngField) ngField.hidden = el.value !== '__new__';
         break;
       }
       case 'tx-fixed-day': txFixedTouched.day = true; break;

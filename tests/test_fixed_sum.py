@@ -56,10 +56,10 @@ def serve():
     return srv, port
 
 
-def item(iid, name, expected, actual, day=15):
+def item(iid, name, expected, actual, day=15, category='기타'):
     return {
         'id': iid, 'name': name, 'expected': expected, 'actual': actual,
-        'category': '고정지출', 'kind': 'fixed', 'day': day, 'method': '국민카드'
+        'category': category, 'kind': 'fixed', 'day': day, 'method': '국민카드'
     }
 
 
@@ -79,8 +79,8 @@ def seed_state():
                 'ym': '2026-12', 'salary': 5000000,
                 'fixedGroups': [
                     {'id': 'g1', 'name': '국민카드', 'items': [
-                        item('i1', '카드값', 0, 0, 14),
-                        item('i2', '통신비', 50000, 0, 15)
+                        item('i1', '카드값', 0, 0, 14, '기타'),
+                        item('i2', '통신비', 50000, 0, 15, '통신')
                     ]}
                 ],
                 'txs': [],
@@ -137,11 +137,15 @@ def month(page, ym):
     return (st.get('months') or {}).get(ym) or {}
 
 
-def fixed_items(page, gid='g1'):
-    for g in month(page, '2026-12').get('fixedGroups') or []:
-        if g.get('id') == gid:
-            return g.get('items') or []
-    return []
+def fixed_items(page, gid=None):
+    """gid 를 주면 그 그룹, 아니면 그 달 모든 그룹의 항목(카테고리별 보기처럼)"""
+    groups = month(page, '2026-12').get('fixedGroups') or []
+    out = []
+    for g in groups:
+        if gid and g.get('id') != gid:
+            continue
+        out.extend(g.get('items') or [])
+    return out
 
 
 def shot(page, name, full=False):
@@ -230,7 +234,7 @@ def main():
         check('빈 칸 표시도 비움', exp.input_value() == '', exp.input_value())
 
         # ---------------------------------------------------------- 항목 추가 모달에서도 합산
-        page.click('[data-action="add-item"][data-gid="g1"]')
+        page.locator('.category-card', has_text='통신').locator('[data-action="add-item-cat"]').first.click()
         page.wait_for_timeout(300)
         check('항목 추가 모달 열림', page.locator('#modalRoot .modal').count() == 1)
         check('모달 예상지출 칸 inputmode=text',

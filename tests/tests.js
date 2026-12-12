@@ -508,8 +508,29 @@
     var jan = regMap['2027-01'].fixedGroups.filter(function (x) { return x.name === '구독·통신'; })[0];
     ok('고정지출 등록: 이미 있는 다음 달에도 같은 그룹에 추가',
       !!jan && jan.items.length === 1 && [jan.items[0].expected, jan.items[0].actual, jan.items[0].day].join(',') === '17000,0,12', jan && jan.items);
-    eq('고정지출 등록: 없던 그룹은 다음 달에 만들지 않음', regMap['2027-02'].fixedGroups.length, 1);
-    eq('고정지출 등록: 반영한 달 목록', reg.months.join(','), '2026-12,2027-01');
+    var feb = regMap['2027-02'].fixedGroups.filter(function (x) { return x.name === '구독·통신'; })[0];
+    ok('고정지출 등록: 그룹이 없던 다음 달에도 그룹을 만들어 이어 줌',
+      !!feb && feb.items.length === 1 && [feb.items[0].expected, feb.items[0].actual].join(',') === '17000,0', feb && feb.items);
+    eq('고정지출 등록: 반영한 달 목록', reg.months.join(','), '2026-12,2027-01,2027-02');
+
+    /* v1.6.14 — 11월 날짜로 고정지출을 등록하면 이미 열려 있는 12월에도 그룹을 만들어 넣습니다
+       (12월에 같은 이름 그룹이 없어도 빠지지 않아야 함) */
+    var novMap = {
+      '2026-11': C.normalizeMonth('2026-11', { ym: '2026-11' }),
+      '2026-12': C.normalizeMonth('2026-12', { ym: '2026-12', fixedGroups: [
+        { name: '국민카드', items: [{ name: '폰3+TV+인터넷', expected: 270000, actual: 0, day: 4 }] }
+      ] })
+    };
+    var nov = C.registerFixedFromTx(novMap, {
+      ym: '2026-11', groupName: '통신', name: '넷플릭스', amount: 17000, day: 12, method: '신한카드', category: '통신'
+    });
+    var novGroup = novMap['2026-11'].fixedGroups.filter(function (x) { return x.name === '통신'; })[0];
+    eq('다른 달(11월)과 그 뒤 12월 모두에 등록', nov.months.join(','), '2026-11,2026-12');
+    ok('11월에 카테고리 그룹 생성', !!novGroup && novGroup.items[0].actual === 17000, novGroup && novGroup.items);
+    var decGroup = novMap['2026-12'].fixedGroups.filter(function (x) { return x.name === '통신'; })[0];
+    ok('12월에도 통신 그룹이 만들어져 보임',
+      !!decGroup && decGroup.items[0].expected === 17000 && decGroup.items[0].actual === 0, decGroup && decGroup.items);
+    eq('12월의 기존 그룹은 그대로', novMap['2026-12'].fixedGroups[0].items.length, 1);
 
     var reg2 = C.registerFixedFromTx(regMap, {
       ym: '2026-12', groupName: '구독·통신', name: '넷플릭스', amount: 17500, day: 'last', method: '신한카드', category: '통신'

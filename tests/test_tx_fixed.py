@@ -215,14 +215,17 @@ def main():
         page.check('#txFixed')
         page.wait_for_timeout(200)
         check('체크하면 고정지출 칸이 열림', page.locator('#txFixedBody').is_visible())
-        check('그룹 목록에 현재 달 그룹', page.locator('#txFixedGroup option').count() >= 2)
-        check('그룹 기본값 구독·통신', page.locator('#txFixedGroup').input_value() == 'g1',
-              page.locator('#txFixedGroup').input_value())
+        check('고정지출 그룹·새 그룹 이름 칸은 없앰(카테고리로 통일)',
+              page.locator('#txFixedGroup').count() == 0 and page.locator('#txFixedNewGroup').count() == 0)
+        check('매달 지출 일자·항목명만 남음',
+              page.locator('#txFixedDay').count() == 1 and page.locator('#txFixedName').count() == 1)
+        check('안내 — 위에서 고른 카테고리가 고정지출 카테고리(그룹)가 됨',
+              '위에서 고른 카테고리가 그대로 고정지출 카테고리' in body_text(page))
         day_val = page.locator('#txFixedDay').input_value()
         check('매달 지출 일자 기본값 = 날짜의 일(12)', day_val == '12', day_val)
         check('항목명이 내용 칸을 따라감', page.locator('#txFixedName').input_value() == '넷플릭스',
               page.locator('#txFixedName').input_value())
-        check('안내 문구', '다음 달부터 설정한 지출 일자와 함께 유지돼요' in body_text(page))
+        check('안내 문구', '지출 일자와 함께 이어집니다' in body_text(page))
         shots.append(shot(page, 'soso-tx-fixed-checked.png'))
 
         page.click('#modalRoot [data-action="tx-save"]')
@@ -232,15 +235,22 @@ def main():
         check('내역 결제수단 = 신한카드', tx.get('method') == '신한카드', tx.get('method'))
         check('내역 금액 17,000', tx.get('amount') == 17000, tx.get('amount'))
         nf = [it for it in fixed_items(page) if it['name'] == '넷플릭스']
+        nf_group = [g['name'] for g in (month(page, '2026-12').get('fixedGroups') or [])
+                    if any(it['name'] == '넷플릭스' for it in g.get('items') or [])]
         check('이번 달 고정지출에 넷플릭스 추가', bool(nf), fixed_items(page))
+        check('고른 카테고리(통신) 이름의 그룹에 들어감', nf_group == ['통신'], nf_group)
         check('예상·실지출 17,000', bool(nf) and [nf[0]['expected'], nf[0]['actual']] == [17000, 17000], nf)
         check('지출 일자 12 저장', bool(nf) and nf[0]['day'] == 12, nf)
         check('고정지출 항목 결제수단 신한카드', bool(nf) and nf[0].get('method') == '신한카드', nf)
 
         # ---------------------------------------------------------- 이미 있던 다음 달에도 반영
-        jan = fixed_items(page, '2027-01', 'jg1')
+        jan = fixed_items(page, '2027-01')
         jan_nf = [it for it in jan if it['name'] == '넷플릭스']
+        jan_groups = [g['name'] for g in (month(page, '2027-01').get('fixedGroups') or [])
+                      if any(it['name'] == '넷플릭스' for it in g.get('items') or [])]
         check('이미 만들어 둔 1월에도 넷플릭스', bool(jan_nf), jan)
+        check('1월에는 통신 그룹을 새로 만들어 넣음', jan_groups == ['통신'], jan_groups)
+        check('1월의 기존 그룹은 그대로', any(g['name'] == '구독·통신' for g in (month(page, '2027-01').get('fixedGroups') or [])))
         check('1월 넷플릭스 실지출은 0', bool(jan_nf) and jan_nf[0]['actual'] == 0, jan_nf)
         check('1월 넷플릭스 지출 일자 12', bool(jan_nf) and jan_nf[0]['day'] == 12, jan_nf)
 
