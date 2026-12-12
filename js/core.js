@@ -71,6 +71,21 @@
     return isFinite(n) ? n : 0;
   }
 
+  /* 금액 칸에 '120,000+45,000'처럼 +로 이어 적은 식을 합산합니다.
+     카드값처럼 한 칸에 여러 금액을 더해 넣을 때 씁니다.
+     +가 없는 값은 num(v)와 같게 읽고, 빈 값이거나 0 이하면 0입니다. */
+  function sumExpr(v) {
+    if (typeof v === 'number') return isFinite(v) && v > 0 ? Math.round(v) : 0;
+    var s = String(v === null || v === undefined ? '' : v).replace(/＋/g, '+');
+    if (s.indexOf('+') < 0) {
+      var single = num(s);
+      return single > 0 ? Math.round(single) : 0;
+    }
+    var sum = 0;
+    s.split('+').forEach(function (part) { sum += num(part); });
+    return sum > 0 ? Math.round(sum) : 0;
+  }
+
   function round(n) { return Math.round(num(n)); }
 
   function won(n) {
@@ -1485,7 +1500,7 @@
     billingDayFor: billingDayFor, instDates: instDates,
     QUICK_CATEGORIES: QUICK_CATEGORIES, QUICK_METHODS: QUICK_METHODS, QUICK_AMOUNTS: QUICK_AMOUNTS,
     quickCategory: quickCategory, addQuickExpense: addQuickExpense,
-    num: num, round: round, won: won, wonUnit: wonUnit, pad2: pad2,
+    num: num, sumExpr: sumExpr, round: round, won: won, wonUnit: wonUnit, pad2: pad2,
     ymKey: ymKey, parseYM: parseYM, isYM: isYM, daysInMonth: daysInMonth,
     addMonths: addMonths, dateStr: dateStr, weekdayOf: weekdayOf, todayStr: todayStr,
     uid: uid,

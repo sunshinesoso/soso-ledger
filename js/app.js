@@ -580,13 +580,36 @@
   }
 
   /* ================================================================ 고정지출 */
+  /* 고정지출 금액 칸(예상·실지출)은 `120000+45000`처럼 +로 이어 적으면 합산해 저장합니다.
+     폰·태블릿 키보드에서도 +를 바로 칠 수 있게 inputmode 는 text 로 둡니다. */
   function fixedItemRow(g, it) {
     return '<div class="gi-row">' +
       '<button type="button" class="gi-name" data-action="edit-item" data-gid="' + esc(g.id) + '" data-iid="' + esc(it.id) + '" title="항목 수정">' + esc(it.name) + '</button>' +
-      '<input class="amt" type="text" inputmode="numeric" data-action="fixed-expected" data-gid="' + esc(g.id) + '" data-iid="' + esc(it.id) + '" value="' + (it.expected ? C.won(it.expected) : '') + '" aria-label="' + esc(it.name) + ' 예상지출">' +
-      '<input class="amt' + (it.over ? ' over' : '') + '" type="text" inputmode="numeric" data-action="fixed-actual" data-gid="' + esc(g.id) + '" data-iid="' + esc(it.id) + '" value="' + (it.actual ? C.won(it.actual) : '') + '" aria-label="' + esc(it.name) + ' 실지출">' +
+      '<input class="amt" type="text" inputmode="text" data-action="fixed-expected" data-gid="' + esc(g.id) + '" data-iid="' + esc(it.id) + '" value="' + (it.expected ? C.won(it.expected) : '') + '" title="120000+45000 처럼 +로 이어 적으면 합산됩니다" aria-label="' + esc(it.name) + ' 예상지출">' +
+      '<input class="amt' + (it.over ? ' over' : '') + '" type="text" inputmode="text" data-action="fixed-actual" data-gid="' + esc(g.id) + '" data-iid="' + esc(it.id) + '" value="' + (it.actual ? C.won(it.actual) : '') + '" title="120000+45000 처럼 +로 이어 적으면 합산됩니다" aria-label="' + esc(it.name) + ' 실지출">' +
       '<button type="button" class="gi-del" data-action="del-item" data-gid="' + esc(g.id) + '" data-iid="' + esc(it.id) + '" aria-label="' + esc(it.name) + ' 삭제">×</button>' +
       '</div>';
+  }
+
+  /* 고정지출 금액 칸 하나를 합산해 저장합니다(포커스 아웃·Enter 공통). */
+  function commitFixedAmount(el) {
+    var action = el.getAttribute('data-action');
+    var gid = el.getAttribute('data-gid'), iid = el.getAttribute('data-iid');
+    var m = ensureMonth(ui.ym);
+    var g = m.fixedGroups.filter(function (x) { return x.id === gid; })[0];
+    if (!g) return;
+    var it = g.items.filter(function (x) { return x.id === iid; })[0];
+    if (!it) return;
+    var key = action === 'fixed-expected' ? 'expected' : 'actual';
+    var val = C.sumExpr(el.value);
+    /* 식을 그대로 두었으면 무엇으로 합산했는지 잠깐 보여 줍니다 */
+    var wasExpr = String(el.value || '').indexOf('+') >= 0;
+    it[key] = val;
+    el.value = val ? C.won(val) : '';
+    el.classList.toggle('over', action === 'fixed-actual' && it.expected > 0 && it.actual > it.expected);
+    persist();
+    refreshFixedNumbers();
+    if (wasExpr) toast(it.name + ' ' + (key === 'expected' ? '예상지출' : '실지출') + ' ' + C.won(val) + '원으로 합산했습니다');
   }
 
   function groupCard(g) {
@@ -653,7 +676,7 @@
       '<button type="button" class="btn sm" data-action="copy-prev">↺ 지난달 고정지출 불러오기</button>' +
       '<button type="button" class="btn sm" data-action="add-group">＋ 그룹 추가</button>' +
       '</div></div>' +
-      '<div class="tiny muted" style="margin-bottom:10px">실지출이 예상보다 크면 빨간색으로 표시됩니다. 예상이 비어 있는(0원) 항목은 초과 판정에서 빠집니다.</div>' +
+      '<div class="tiny muted" style="margin-bottom:10px">실지출이 예상보다 크면 빨간색으로 표시됩니다. 예상이 비어 있는(0원) 항목은 초과 판정에서 빠집니다. 금액 칸에 <b>120000+45000</b>처럼 +로 이어 적으면 합산됩니다.</div>' +
       fixedSummaryHTML(ft) +
       '<div class="card-sub">그룹 ' + ft.groups.length + '개 · 항목 ' + ft.itemCount + '개 · 초과 ' + ft.overCount + '개</div>' +
       '</section>' +
@@ -2121,7 +2144,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.6.9 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.6.10 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }
@@ -2752,8 +2775,8 @@
         return '<option value="' + esc(c) + '"' + ((it ? it.category : '고정지출') === c ? ' selected' : '') + '>' + esc(c) + '</option>';
       }).join('') + '</select></div>' +
       '<div class="field"><label for="itemDay">결제일 (1~31)</label><input id="itemDay" type="number" min="0" max="31" value="' + (it ? it.day : '') + '" placeholder="0"></div>' +
-      '<div class="field"><label for="itemExpected">예상지출</label><input id="itemExpected" type="text" inputmode="numeric" value="' + (it && it.expected ? C.won(it.expected) : '') + '" placeholder="0"></div>' +
-      '<div class="field"><label for="itemActual">실지출</label><input id="itemActual" type="text" inputmode="numeric" value="' + (it ? (it.actual ? C.won(it.actual) : '') : '') + '" placeholder="0"></div>' +
+      '<div class="field"><label for="itemExpected">예상지출</label><input id="itemExpected" type="text" inputmode="text" value="' + (it && it.expected ? C.won(it.expected) : '') + '" placeholder="0" title="120000+45000 처럼 +로 이어 적으면 합산됩니다"></div>' +
+      '<div class="field"><label for="itemActual">실지출</label><input id="itemActual" type="text" inputmode="text" value="' + (it ? (it.actual ? C.won(it.actual) : '') : '') + '" placeholder="0" title="120000+45000 처럼 +로 이어 적으면 합산됩니다"></div>' +
       '<div class="field full"><label><input type="checkbox" id="itemSaving" ' + (it && it.kind === 'saving' ? 'checked' : '') + '> 저축 항목 (저축·도약계좌 KPI에 포함)</label></div>' +
       '</div>';
     var footer = (it ? '<button type="button" class="btn danger" data-action="item-delete" data-gid="' + esc(gid) + '" data-iid="' + esc(iid) + '">삭제</button>' : '') +
@@ -2828,6 +2851,21 @@
     document.addEventListener('keydown', function (e) {
       if (lockView.mode) { handleLockKey(e); return; }
       if (e.key === 'Escape' && document.getElementById('modalRoot').innerHTML) closeModal();
+      /* 고정지출 금액 칸에서 Enter 를 누르면 바로 합산·저장합니다(포커스를 옮기지 않아도 됨) */
+      if (e.key === 'Enter' && e.target && e.target.getAttribute) {
+        var fa = e.target.getAttribute('data-action');
+        if (fa === 'fixed-expected' || fa === 'fixed-actual') {
+          e.preventDefault();
+          commitFixedAmount(e.target);
+          e.target.blur();
+        }
+        /* 항목 추가·수정 모달의 금액 칸에서 Enter → 바로 저장 */
+        if (e.target.id === 'itemExpected' || e.target.id === 'itemActual') {
+          e.preventDefault();
+          var saveBtn = document.querySelector('#modalRoot [data-action="item-save"]');
+          if (saveBtn) saveBtn.click();
+        }
+      }
       if (e.key === 'Enter' && e.target && e.target.id === 'newBillingName') {
         e.preventDefault();
         var addBtn = document.querySelector('[data-action="add-billing-card"]');
@@ -3174,8 +3212,8 @@
           name: name,
           category: document.getElementById('itemCat').value,
           day: C.num(document.getElementById('itemDay').value),
-          expected: C.num(document.getElementById('itemExpected').value),
-          actual: C.num(document.getElementById('itemActual').value),
+          expected: C.sumExpr(document.getElementById('itemExpected').value),
+          actual: C.sumExpr(document.getElementById('itemActual').value),
           kind: document.getElementById('itemSaving').checked ? 'saving' : 'fixed'
         };
         var mgi = ensureMonth(ui.ym);
@@ -3412,17 +3450,7 @@
 
       case 'fixed-expected':
       case 'fixed-actual': {
-        var gid = el.getAttribute('data-gid'), iid = el.getAttribute('data-iid');
-        var m = ensureMonth(ui.ym);
-        var g = m.fixedGroups.filter(function (x) { return x.id === gid; })[0];
-        if (!g) break;
-        var it = g.items.filter(function (x) { return x.id === iid; })[0];
-        if (!it) break;
-        it[action === 'fixed-expected' ? 'expected' : 'actual'] = C.num(el.value);
-        el.value = it[action === 'fixed-expected' ? 'expected' : 'actual'] ? C.won(it[action === 'fixed-expected' ? 'expected' : 'actual']) : '';
-        el.classList.toggle('over', action === 'fixed-actual' && it.expected > 0 && it.actual > it.expected);
-        persist();
-        refreshFixedNumbers();
+        commitFixedAmount(el);
         break;
       }
       case 'asset': {
