@@ -184,6 +184,12 @@ def kpi_value(page, label):
     return box.locator('.kpi-value').first.inner_text().replace('원', '').replace(',', '').strip()
 
 
+def sum_value(page, label):
+    """예비비 요약(통장 합계·카드 결제 예정 합계)의 큰 글자"""
+    box = page.locator('.bill-sum-item', has_text=label).first
+    return box.locator('.bill-sum-value').first.inner_text().replace('원', '').replace(',', '').strip()
+
+
 def income_row(page, memo):
     return page.locator('#txBody tr', has_text=memo).first
 
@@ -255,7 +261,7 @@ def main():
         # ---------------------------------------------------------- 계좌 탭: 잔액 + 자동 반영
         open_tab(page, 'reserve')
         body = body_text(page)
-        check('계좌 탭 제목', '통장 · 카드 계좌' in body)
+        check('계좌 탭 제목', '통장 / 카드 결제' in body)
         check('생활비 통장 잔액 +2,500,000', balance_of(page, '생활비 통장') == '3750000', balance_of(page, '생활비 통장'))
         living = acc_card(page, '생활비 통장')
         check('카드 요약: 수입·이체 자동 반영', '수입 +2,500,000원 · 이체 0원 자동 반영' in living.inner_text(),
@@ -263,7 +269,7 @@ def main():
         check('최근 입출금에 수입 배지', living.locator('.badge-income').count() == 1, living.locator('.acc-entry').count())
         check('최근 입출금에 수입 금액', '+2,500,000' in living.inner_text(), living.inner_text()[:260])
         check('수입 입금 행 강조 클래스', living.locator('.acc-entry.acc-income').count() == 1)
-        check('통장 잔액 합계 KPI에 반영', kpi_value(page, '통장 잔액 합계') == '3750000', kpi_value(page, '통장 잔액 합계'))
+        check('통장 잔액 합계에 반영', sum_value(page, '통장 합계') == '3750000', sum_value(page, '통장 합계'))
         check('안내 줄에 수입 설명', '수입에 입금 통장을 고르면' in body)
         shot(page, 'soso-income-accounts.png', full=True)
 

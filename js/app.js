@@ -491,11 +491,19 @@
     return a ? a.name : (id ? '삭제된 계좌' : '');
   }
 
-  /* 카드 계좌는 그 달 사용액을 빼서 '결제 예정' 금액으로 보여 줍니다 */
-  function accUsage(acc, ym) {
-    if (!acc || acc.kind !== 'card') return 0;
-    return C.cardUsage(monthOf(ym || ui.ym), acc.name, state.settings.cardBillingDays);
+  /* 카드값은 전월 1일~말일 사용분이 그다음 달에 결제됩니다.
+     카드 계좌는 전월 사용액을 그 달 '결제 예정' 금액으로 보여 줍니다. */
+  function prevMonthOf(ym) {
+    var key = C.prevYM(ym || ui.ym);
+    return state.months[key] || { ym: key, txs: [], fixedGroups: [], assets: {} };
   }
+
+  function accUsageDetail(acc, ym) {
+    if (!acc || acc.kind !== 'card') return { tx: 0, fixed: 0, total: 0 };
+    return C.cardUsageDetail(prevMonthOf(ym), acc.name, state.settings.cardBillingDays);
+  }
+
+  function accUsage(acc, ym) { return accUsageDetail(acc, ym).total; }
 
   function accBalance(acc, ym) {
     return C.accountBalance(acc, { months: state.months, cardUsage: accUsage(acc, ym) });
@@ -1037,9 +1045,17 @@
   }
 
   /* ================================================================ 예비비 */
+  /* 카드값은 전월 1일~말일 사용분이 이번 달에 결제됩니다.
+     - 요약: 통장 합계 옆에 이번 달 카드 결제 예정 합계(전월 사용분)
+     - 카드마다: 결제 예정 금액 · 청구일, 전월 사용액 내역(일반+고정지출), 이번 달 누적 사용(다음 달 청구 예정) */
   function viewReserve() {
     var ym = ui.ym;
     var p = C.parseYM(ym);
+    var prevKey = C.prevYM(ym);
+    var prevP = C.parseYM(prevKey);
+    var prevLast = C.daysInMonth(prevKey);
+    var nextP = C.parseYM(C.nextYM(ym));
+    var prevSaved = !!state.months[prevKey];
     var list = accountList();
     var banks = list.filter(function (a) { return a.kind !== 'card'; });
     var cardAccs = list.filter(function (a) { return a.kind === 'card'; });
@@ -1048,11 +1064,9 @@
 
     var cards = list.map(function (acc) {
       var isCard = acc.kind === 'card';
-      var usage = accUsage(acc, ym);
       var bal = accBalance(acc, ym);
       var net = C.transferNet(state.months, acc.id);
       var incomeIn = C.incomeNet(state.months, acc.id);
-      var bill = isCard ? C.billingDayFor(state.settings.cardBillingDays, acc.name) : 0;
       var series = C.accountSeries(acc, { months: state.months }).slice(-12).map(function (pt) {
         return { label: pt.date ? pt.date.slice(5).replace('-', '.') : '기초', value: pt.balance };
       });
@@ -1077,39 +1091,74 @@
           del + '</div>';
       }).join('') : '<div class="empty-note tiny">입출금 기록이 없습니다.</div>';
 
-      var sub = isCard
-        ? (p.month + '월 사용 ' + C.won(usage) + '원 · ' + (bill ? '청구일 ' + bill + '일' : '청구일 미설정'))
-        : ('기초 ' + C.won(acc.opening) + '원 · 기록 ' + (acc.entries || []).length + '건');
-      var netNote = (incomeIn || net)
-        ? ' · 수입 ' + (incomeIn > 0 ? '+' : '') + C.won(incomeIn) + '원 · 이체 ' + (net > 0 ? '+' : '') + C.won(net) + '원 자동 반영'
-        : '';
-      return '<section class="card acc-card">' +
-        '<header><div><div class="acc-name"><span class="badge-kind ' + (isCard ? 'card' : 'bank') + '">' +
-        C.accountKindLabel(acc.kind) + '</span>' + esc(acc.name) + '</div>' +
-        '<div class="tiny muted">' + esc(sub) + esc(netNote) + '</div></div>' +
-        '<div style="text-align:right"><div class="acc-balance' + (isCard ? ' card' : '') + '">' + C.won(bal) + '<span class="tiny muted">원</span></div>' +
-        '<button type="button" class="btn ghost sm" data-action="edit-account" data-id="' + esc(acc.id) + '">수정</button>' +
-        '<button type="button" class="btn ghost sm" data-action="del-account" data-id="' + esc(acc.id) + '">' +
-        (isCard ? '카드' : '통장') + ' 삭제</button></div></header>' +
+      var editBtn = '<button type="button" class="btn ghost sm" data-action="edit-account" data-id="' + esc(acc.id) + '">수정</button>';
+      var delBtn = '<button type="button" class="btn ghost sm" data-action="del-account" data-id="' + esc(acc.id) + '">' +
+        (isCard ? '카드' : '통장') + ' 삭제</button>';
+      var head, sub = '';
+
+      if (isCard) {
+        var bill = C.billingDayFor(state.settings.cardBillingDays, acc.name);
+        var detail = accUsageDetail(acc, ym);
+        var thisUse = C.cardUsageDetail(monthOf(ym), acc.name, state.settings.cardBillingDays).total;
+        /* 결제 예정액과 잔액이 같으면(기록 없음) 금액을 두 번 보여 주지 않습니다. */
+        var balNote = Math.abs(bal + detail.total) >= 1
+          ? '<div class="tiny muted">현재 잔액 ' + C.won(bal) + '원</div>' : '';
+        head = '<header><div><div class="acc-name"><span class="badge-kind card">' +
+          C.accountKindLabel(acc.kind) + '</span>' + esc(acc.name) + '</div>' + balNote + '</div>' +
+          '<div class="bill-head"><div class="bill-amount">-' + C.won(detail.total) + '<small>원</small></div>' +
+          '<div class="bill-when">' + esc(p.month + '월 ' + (bill ? bill + '일 결제 예정' : '청구일 미설정')) + '</div></div></header>' +
+          '<div class="bill-box"><div class="bill-box-left">' +
+          '<div class="bill-box-title">' + esc(prevP.month + '월 사용액 (' + prevP.month + '.01 ~ ' + prevP.month + '.' + prevLast + ')') + '</div>' +
+          '<div class="bill-box-sub">일반 지출 ' + C.won(detail.tx) + '원 + 고정지출 ' + C.won(detail.fixed) + '원</div></div>' +
+          '<div class="bill-box-total">합계 <b>' + C.won(detail.total) + '원</b></div></div>' +
+          '<div class="bill-foot"><span class="bill-pill">' + esc(p.month + '월 누적 사용 ' + C.won(thisUse) + '원') +
+          ' <em>(다음 달 ' + nextP.month + '월 청구 예정)</em></span>' +
+          '<div class="bill-actions">' + editBtn + delBtn + '</div></div>';
+      } else {
+        sub = '기초 ' + C.won(acc.opening) + '원 · 기록 ' + (acc.entries || []).length + '건';
+        var netNote = (incomeIn || net)
+          ? ' · 수입 ' + (incomeIn > 0 ? '+' : '') + C.won(incomeIn) + '원 · 이체 ' + (net > 0 ? '+' : '') + C.won(net) + '원 자동 반영'
+          : '';
+        head = '<header><div><div class="acc-name"><span class="badge-kind bank">' +
+          C.accountKindLabel(acc.kind) + '</span>' + esc(acc.name) + '</div>' +
+          '<div class="tiny muted">' + esc(sub) + esc(netNote) + '</div></div>' +
+          '<div class="acc-right"><div class="acc-balance">' + C.won(bal) + '<span class="tiny muted">원</span></div>' +
+          editBtn + delBtn + '</div></header>';
+      }
+
+      /* 카드는 결제 예정 내역만 보여 주고, 입출금 기록이 있을 때만 기록 칸을 붙입니다. */
+      var keepMoves = !isCard || moves.length > 0;
+      return '<section class="card acc-card' + (isCard ? ' acc-card-bill' : '') + '">' +
+        head +
         (series.length > 1 ? lineSVG(series, { label: acc.name + ' 잔액 추이' }) : '') +
-        '<div class="acc-entries">' + moveHTML + '</div>' +
+        (keepMoves ? '<div class="acc-entries">' + moveHTML + '</div>' +
         '<div class="entry-form">' +
         '<input type="date" data-entry-date="' + esc(acc.id) + '" value="' + C.todayStr() + '" aria-label="날짜">' +
         '<input type="text" data-entry-memo="' + esc(acc.id) + '" placeholder="내용 (예: 장보기)" aria-label="내용">' +
         '<input type="text" inputmode="numeric" data-entry-amount="' + esc(acc.id) + '" placeholder="-12,000" aria-label="금액">' +
         '<button type="button" class="btn sm primary" data-action="add-entry" data-id="' + esc(acc.id) + '">추가</button>' +
-        '</div>' +
+        '</div>' : '') +
         '</section>';
     }).join('');
 
-    return '<section class="card"><div class="card-head"><h2>통장 · 카드 계좌</h2>' +
+    return '<section class="card bill-summary"><div class="card-head">' +
+      '<h2>예비비 · 통장 / 카드 결제 (' + p.year + '년 ' + p.month + '월 기준)</h2>' +
+      '<span class="hint">전월(' + prevP.month + '월 1일~말일) 카드 사용액(일반+고정지출)을 ' + p.month + '월 청구 예정으로 자동 계산</span>' +
       '<div class="filters"><button type="button" class="btn sm primary" data-action="add-account">＋ 통장·카드 추가</button></div></div>' +
-      '<div class="tiny muted" style="margin-bottom:10px">이체는 보내는 곳(–)·받는 곳(+) 잔액에 자동으로 반영되고, 월 지출 합계에는 들어가지 않아요. 수입에 입금 통장을 고르면 그 통장 잔액에 +금액이 함께 반영되고, 카드로 고르면 그 달 사용액을 결제 예정으로 보여 줘요.</div>' +
-      '<div class="grid three-col" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">' +
-      kpi('통장 잔액 합계', C.won(total), '원', '기초 + 입출금 + 이체 + 수입') +
-      kpi('통장 수', String(banks.length), '개', '용도별로 나눠 관리') +
-      (cardAccs.length ? kpi('카드 결제 예정', C.won(cardDue), '원', cardAccs.length + '개 · ' + p.month + '월 사용', 'kpi-accent') : '') +
-      '</div></section>' +
+      '<div class="bill-sum">' +
+      '<div class="bill-sum-item"><div class="bill-sum-label">통장 합계</div>' +
+      '<div class="bill-sum-value">' + C.won(total) + '<small>원</small></div>' +
+      '<div class="bill-sum-sub">통장 ' + banks.length + '개 · 기초 + 입출금 + 이체 + 수입</div></div>' +
+      '<div class="bill-sum-item"><div class="bill-sum-label">' + esc(p.month + '월 카드 결제 예정 합계 (' + prevP.month + '월 사용분)') + '</div>' +
+      '<div class="bill-sum-value neg">-' + C.won(cardDue) + '<small>원</small></div>' +
+      '<div class="bill-sum-sub">' + (cardAccs.length
+        ? '카드 ' + cardAccs.length + '개 · ' + p.month + '월 청구 예정'
+        : '등록된 카드가 없습니다') + '</div></div>' +
+      '</div>' +
+      '<div class="tiny muted bill-note">※ 할부는 1회차가 결제한 달 사용액에 들어가고, 2회차부터는 카드 청구일 기준 그 달 사용액으로 잡혀 다음 달에 결제돼요. 이체는 보내는 곳(–)·받는 곳(+) 잔액에 자동으로 반영되고 월 지출 합계에는 들어가지 않아요. 수입에 입금 통장을 고르면 그 통장 잔액에 +금액이 반영돼요.</div>' +
+      (prevSaved || !cardAccs.length ? ''
+        : '<div class="tiny muted bill-note">※ ' + prevP.month + '월 기록이 아직 없어 전월 사용분이 0원으로 계산돼요. ' + prevP.month + '월 지출을 넣으면 ' + p.month + '월 결제 예정이 자동으로 채워져요.</div>') +
+      '</section>' +
       '<section class="acc-grid">' + (cards || '<div class="card empty-note">통장이나 카드를 추가해 보세요. 이체로 통장 잔액을 옮기려면 계좌가 2개 이상 있어야 해요.</div>') + '</section>';
   }
 
@@ -2775,7 +2824,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.6.17 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.6.18 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }

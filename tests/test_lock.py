@@ -201,7 +201,7 @@ def main():
         check('1) 섹션 제목 4자리 숫자', '앱 잠금 (4자리 숫자)' in body_text(page))
         check('1) 스위치 꺼짐', page.get_attribute('[data-action="lock-toggle"]', 'aria-checked') == 'false')
         check('1) “잠금 켜기 (4자리 정하기)” 버튼', page.locator('[data-action="lock-change"]').count() == 1)
-        check('1) 설정 버전 1.6.17', '버전 1.6.17' in body_text(page))
+        check('1) 설정 버전 1.6.18', '버전 1.6.18' in body_text(page))
         check('1) 잠금 꺼짐이면 메인 잠금 버튼 숨김', not page.locator('#mainLockBtn').is_visible())
         page.evaluate("document.getElementById('lockSection').scrollIntoView({block:'center'})")
         page.wait_for_timeout(250)

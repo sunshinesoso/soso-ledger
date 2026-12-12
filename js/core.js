@@ -214,6 +214,10 @@
     return ymKey(Math.floor(idx / 12), (idx % 12) + 1);
   }
 
+  /* 전월·다음 달 — 2026-01의 전월은 2025-12로 해가 넘어갑니다. */
+  function prevYM(key) { return addMonths(key, -1); }
+  function nextYM(key) { return addMonths(key, 1); }
+
   function dateStr(key, day) { return key + '-' + pad2(day); }
 
   /* ---------------------------------------------------------------- 고정지출 지출일자 */
@@ -937,7 +941,7 @@
 
   /* 계좌 잔액 = 기초 잔액 + 직접 기록한 입출금 + 이체(-/+) + 그 통장으로 들어온 수입(+)
      opts.months 를 주면 그 달들에 담긴 이체·수입 내역을 함께 셉니다.
-     opts.cardUsage 를 주면 카드 계좌의 이번 달 사용액을 빼서 '결제 예정' 금액으로 보여 줍니다. */
+     opts.cardUsage 를 주면 카드 계좌에서 그 금액(전월 사용분 = 이번 달 결제 예정)을 빼서 보여 줍니다. */
   function accountBalance(acc, opts) {
     var a = acc || {};
     var o = opts || {};
@@ -987,25 +991,50 @@
     return series;
   }
 
-  /* 카드 계좌의 그 달 사용액 — 결제수단이 그 카드인 지출 내역 + 그 카드 이름으로 묶인 고정지출 실지출.
-     카드 이름은 공백을 없애 비교합니다('삼성 카드' = '삼성카드'). 고정지출 그룹은 이름이 정확히 같을 때만 셉니다
-     ('나영국민' 같은 통장 이름이 '국민카드'로 잘못 잡히지 않도록). */
-  function cardUsage(month, cardName, cardBillingDays) {
-    var name = normalizeCardName(cardName);
-    if (!name) return 0;
+  /* 카드 계좌 이름에서 카드 이름을 찾습니다 — 'KB국민카드'처럼 카드 이름을 통째로 품은 이름도 그 카드로 봅니다.
+     ('나영국민' 같은 통장 이름이 '국민카드'로 잘못 잡히지 않도록 이름이 카드 이름을 담고 있을 때만) */
+  function cardNameOf(cardName, cardBillingDays) {
+    var norm = normalizeCardName(cardName);
+    if (!norm) return '';
+    var names = billingCardNames(cardBillingDays).sort(function (a, b) { return b.length - a.length; });
+    for (var i = 0; i < names.length; i++) {
+      if (norm.indexOf(names[i]) >= 0) return names[i];
+    }
+    return norm;
+  }
+
+  /* 카드 계좌의 그 달 사용액을 일반 지출과 고정지출로 나눠 냅니다.
+     - tx: 결제수단이 그 카드인 지출 내역 합계
+     - fixed: 그 카드로 나간 고정지출 실지출 합계 — 항목에 결제수단이 있으면 그 결제수단을 따르고,
+       결제수단이 없는 항목만 그룹 이름이 카드 이름과 같을 때 셉니다('나영국민' 같은 통장 이름이
+       '국민카드'로 잘못 잡히지 않도록). 저축 항목은 카드 사용액에서 뺍니다.
+     카드 이름은 공백을 없애 비교합니다('삼성 카드' = '삼성카드').
+     결제는 보통 다음 달에 이뤄지므로, 그 달 결제 예정액을 낼 때는 전월 달을 넘겨 씁니다. */
+  function cardUsageDetail(month, cardName, cardBillingDays) {
+    var name = cardNameOf(cardName, cardBillingDays);
     var m = month || {};
-    var sum = 0;
+    var tx = 0, fixed = 0;
+    if (!name) return { tx: 0, fixed: 0, total: 0 };
     (m.txs || []).forEach(function (t) {
       if (!t || t.type !== 'expense') return;
-      if (billingCardKey(t.method, cardBillingDays) === name) sum += num(t.amount);
+      if (billingCardKey(t.method, cardBillingDays) === name) tx += num(t.amount);
     });
     (m.fixedGroups || []).forEach(function (g) {
-      if (!g || normalizeCardName(g.name) !== name) return;
+      if (!g) return;
+      var groupName = normalizeCardName(g.name);
       (g.items || []).forEach(function (it) {
-        if (it && it.kind !== 'saving') sum += num(it.actual);
+        if (!it || it.kind === 'saving') return;
+        var byItem = !!it.method && billingCardKey(it.method, cardBillingDays) === name;
+        var byGroup = !it.method && groupName === name;
+        if (byItem || byGroup) fixed += num(it.actual);
       });
     });
-    return sum;
+    return { tx: tx, fixed: fixed, total: tx + fixed };
+  }
+
+  /* 그 달 그 카드 사용액 합계(일반 지출 + 고정지출) */
+  function cardUsage(month, cardName, cardBillingDays) {
+    return cardUsageDetail(month, cardName, cardBillingDays).total;
   }
 
   function netWorth(assets) {
@@ -1762,7 +1791,8 @@
     TX_TYPES: TX_TYPES, TRANSFER_CATEGORY: TRANSFER_CATEGORY,
     ACCOUNT_KINDS: ACCOUNT_KINDS, ACCOUNT_KIND_LABEL: ACCOUNT_KIND_LABEL,
     normalizeAccountKind: normalizeAccountKind, accountKindLabel: accountKindLabel,
-    accountTransfers: accountTransfers, transferNet: transferNet, cardUsage: cardUsage,
+    accountTransfers: accountTransfers, transferNet: transferNet,
+    cardUsage: cardUsage, cardUsageDetail: cardUsageDetail, cardNameOf: cardNameOf,
     accountIncomes: accountIncomes, incomeNet: incomeNet, accountMoves: accountMoves,
     INSTALLMENT_MONTHS: INSTALLMENT_MONTHS,
     INSTALLMENT_MIN: INSTALLMENT_MIN, INSTALLMENT_MAX: INSTALLMENT_MAX,
@@ -1778,7 +1808,8 @@
     quickCategory: quickCategory, quickPresetFor: quickPresetFor, matchMethodName: matchMethodName, addQuickExpense: addQuickExpense,
     num: num, sumExpr: sumExpr, round: round, won: won, wonUnit: wonUnit, pad2: pad2,
     ymKey: ymKey, parseYM: parseYM, isYM: isYM, daysInMonth: daysInMonth,
-    addMonths: addMonths, dateStr: dateStr, weekdayOf: weekdayOf, todayStr: todayStr,
+    addMonths: addMonths, prevYM: prevYM, nextYM: nextYM,
+    dateStr: dateStr, weekdayOf: weekdayOf, todayStr: todayStr,
     uid: uid,
     defaultSettings: defaultSettings,
     defaultCloud: defaultCloud, normalizeCloudSettings: normalizeCloudSettings,

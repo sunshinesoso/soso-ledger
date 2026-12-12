@@ -318,6 +318,75 @@
       [{ id: 'b1', opening: 500000, entries: [] }, { id: 'c1', kind: 'card', opening: 0, entries: [] }],
       { months: {} }), 500000);
 
+    /* ---------------------------------------------------- 전월 카드값 자동 계산 (v1.6.18) */
+    eq('전월·다음 달: 해를 넘어가도 맞음',
+      [C.prevYM('2026-01'), C.prevYM('2026-12'), C.nextYM('2026-12'), C.nextYM('2026-01')],
+      ['2025-12', '2026-11', '2027-01', '2026-02']);
+
+    var billState = C.normalizeState({
+      months: {
+        '2025-12': {
+          ym: '2025-12',
+          txs: [
+            { id: 'd1', date: '2025-12-31', type: 'expense', category: '식비', amount: 11000, method: '국민카드' }
+          ],
+          fixedGroups: []
+        },
+        '2026-11': {
+          ym: '2026-11',
+          fixedGroups: [
+            { name: '고정', items: [
+              { name: '통신', expected: 50000, actual: 51000, kind: 'fixed', method: '국민카드' },
+              { name: '보험', expected: 120000, actual: 118000, kind: 'fixed' },
+              { name: '적금', expected: 100000, actual: 100000, kind: 'saving', method: '국민카드' }
+            ] },
+            { name: '국민카드', items: [
+              { name: '구독', expected: 14000, actual: 14000, kind: 'fixed' }
+            ] }
+          ],
+          txs: [
+            { id: 'a1', date: '2026-11-05', type: 'expense', category: '식비', amount: 30000, method: 'KB국민체크' },
+            { id: 'a2', date: '2026-11-30', type: 'expense', category: '생활', amount: 20000, method: '국민카드' },
+            { id: 'a3', date: '2026-11-10', type: 'expense', category: '식비', amount: 9000, method: '토스페이' },
+            { id: 'a4', date: '2026-11-11', type: 'income', category: '부수입', amount: 500000, method: '국민카드' }
+          ]
+        },
+        '2026-12': {
+          ym: '2026-12',
+          fixedGroups: [],
+          txs: [
+            { id: 'b1', date: '2026-12-03', type: 'expense', category: '식비', amount: 7000, method: '국민카드' }
+          ]
+        }
+      },
+      accounts: [{ id: 'c1', name: '국민카드', kind: 'card', opening: 0, entries: [] }]
+    });
+    var novDetail = C.cardUsageDetail(billState.months['2026-11'], '국민카드', billState.settings.cardBillingDays);
+    eq('카드 사용 내역: 일반 지출(1일~말일, 수입·다른 카드 제외)과 고정지출 나눔',
+      [novDetail.tx, novDetail.fixed, novDetail.total], [50000, 65000, 115000]);
+    eq('카드 사용 내역: 합계는 cardUsage와 같음',
+      C.cardUsage(billState.months['2026-11'], '국민 카드', billState.settings.cardBillingDays), 115000);
+    eq('카드 사용 내역: 저축 항목은 카드 사용액에서 빠짐',
+      C.cardUsageDetail(billState.months['2026-11'], '국민카드', {}).fixed, 65000);
+    eq('카드 사용 내역: 다른 카드는 0',
+      C.cardUsageDetail(billState.months['2026-11'], '현대카드', {}).total, 0);
+    eq('카드 사용 내역: 결제수단 없는 고정지출은 그룹 이름이 카드일 때만 셈',
+      [C.cardUsageDetail(billState.months['2026-11'], '국민카드', {}).fixed,
+        C.cardUsageDetail(billState.months['2026-11'], '고정', {}).fixed], [65000, 118000]);
+    eq('전월 사용분이 이번 달 결제 예정액',
+      C.accountBalance(billState.accounts[0], {
+        months: billState.months,
+        cardUsage: C.cardUsage(billState.months[C.prevYM('2026-12')], '국민카드', billState.settings.cardBillingDays)
+      }), -115000);
+    eq('당월 사용분은 다음 달 결제 예정(1월 → 전년 12월 사용분)',
+      [C.cardUsage(billState.months[C.prevYM('2026-01')], '국민카드', billState.settings.cardBillingDays),
+        C.cardUsage(billState.months['2026-12'], '국민카드', billState.settings.cardBillingDays)], [11000, 7000]);
+    eq('카드 이름이 비면 0',
+      C.cardUsageDetail(billState.months['2026-11'], '', {}), { tx: 0, fixed: 0, total: 0 });
+    eq('카드 계좌 이름이 카드 이름을 품어도 그 카드로 셈 (KB국민카드)',
+      [C.cardUsageDetail(billState.months['2026-11'], 'KB국민카드', {}).total,
+        C.cardUsageDetail(billState.months['2026-11'], '나영국민', {}).total], [115000, 0]);
+
     /* 이체가 섞여도 연간 집계는 지출·수입만 */
     var tAnnual = C.annualSummary(2026, tState.months);
     eq('이체: 연간 지출에서 제외', tAnnual.rows[11].expense, 273000 + 154000);

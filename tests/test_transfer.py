@@ -89,12 +89,30 @@ def month_2026_12():
     }
 
 
+def month_2026_11():
+    """전월 사용분 — 카드값은 이 달 사용액이 다음 달(12월)에 결제됩니다."""
+    return {
+        'ym': '2026-11', 'salary': 5000000,
+        'fixedGroups': [
+            {'id': 'g11', 'name': '국민카드', 'items': [
+                {'id': 'i11', 'name': '통신비', 'expected': 50000, 'actual': 50000,
+                 'category': '통신', 'kind': 'fixed', 'day': 15, 'method': '국민카드'}
+            ]}
+        ],
+        'txs': [
+            {'id': 't11', 'date': '2026-11-03', 'type': 'expense', 'category': '식비',
+             'memo': '지난달 하나로마트', 'amount': 54000, 'method': '국민카드', 'source': 'manual'}
+        ],
+        'assets': {'deposit': 900000, 'savings': 100000, 'invest': 0, 'debt': 0}
+    }
+
+
 def seed_state(accounts=None):
     return {
         'version': 1,
         'theme': 'mint',
         'settings': settings(),
-        'months': {'2026-12': month_2026_12()},
+        'months': {'2026-11': month_2026_11(), '2026-12': month_2026_12()},
         'accounts': accounts if accounts is not None else [
             {'id': 'acc-living', 'name': '생활비 통장', 'opening': 1250000, 'entries': []},
             {'id': 'acc-card', 'name': '카드값 통장', 'opening': 420000, 'entries': []}
@@ -259,7 +277,7 @@ def main():
         # ---------------------------------------------------------- 계좌 탭: 잔액 반영
         open_tab(page, 'reserve')
         body = body_text(page)
-        check('계좌 탭 제목', '통장 · 카드 계좌' in body)
+        check('계좌 탭 제목', '통장 / 카드 결제' in body)
         check('보내는 곳 잔액 -350,000', balance_of(page, '생활비 통장') == '900000', balance_of(page, '생활비 통장'))
         check('받는 곳 잔액 +350,000', balance_of(page, '카드값 통장') == '770000', balance_of(page, '카드값 통장'))
         check('통장 배지', acc_card(page, '생활비 통장').locator('.badge-kind.bank').count() == 1)
@@ -267,7 +285,7 @@ def main():
               acc_card(page, '생활비 통장').locator('.acc-entry').count())
         check('이체 내역 금액 -350,000', '-350,000' in acc_card(page, '생활비 통장').inner_text(),
               acc_card(page, '생활비 통장').inner_text()[:200])
-        check('이체 합계 KPI', '통장 잔액 합계' in body and '1,670,000' in body, body[:300])
+        check('이체 합계 요약', '통장 합계' in body and '1,670,000' in body, body[:300])
         shot(page, 'soso-transfer-accounts.png', full=True)
 
         # ---------------------------------------------------------- 이체 수정 → 잔액 자동 반영
@@ -317,9 +335,10 @@ def main():
         check('저장된 계좌 구분 card', card_acc and card_acc[0].get('kind') == 'card', card_acc)
         check('카드 배지 표시', acc_card(page, '국민카드').locator('.badge-kind.card').count() == 1)
         card_text = acc_card(page, '국민카드').inner_text()
-        check('카드: 이번 달 사용·청구일 안내', '12월 사용 104,000원' in card_text or '12월 사용' in card_text, card_text[:200])
-        check('카드: 잔액 -104,000', balance_of(page, '국민카드') == '-104000', balance_of(page, '국민카드'))
-        check('카드 결제 예정 KPI', '카드 결제 예정' in body_text(page))
+        check('카드: 전월(11월) 사용액 안내', '11월 사용액 (11.01 ~ 11.30)' in card_text, card_text[:300])
+        check('카드: 결제 예정 -104,000원', '-104,000' in card_text, card_text[:300])
+        check('카드: 기록이 없으면 잔액 줄은 숨김', '현재 잔액' not in card_text, card_text[:300])
+        check('카드 결제 예정 요약', '12월 카드 결제 예정 합계 (11월 사용분)' in body_text(page))
         shot(page, 'soso-transfer-card-account.png', full=True)
 
         # 카드 계좌로 이체하면 결제 예정이 줄어듦
@@ -336,7 +355,9 @@ def main():
         page.click('#modalRoot [data-action="tx-save"]')
         page.wait_for_timeout(400)
         open_tab(page, 'reserve')
-        check('카드 결제 후 잔액 0', balance_of(page, '국민카드') == '0', balance_of(page, '국민카드'))
+        card_after = acc_card(page, '국민카드').inner_text()
+        check('카드 결제 후 잔액 0', '현재 잔액 0원' in card_after, card_after[:300])
+        check('이체해도 결제 예정 금액은 그대로', '-104,000' in card_after, card_after[:300])
         check('통장에서 카드값만큼 빠짐', balance_of(page, '생활비 통장') == '1146000', balance_of(page, '생활비 통장'))
 
         # ---------------------------------------------------------- 안내·오류

@@ -775,6 +775,56 @@ table.tx-table tr:last-child td, table.plain tr:last-child td { border-bottom: 0
 .acc-card header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
 .acc-name { font-weight: 700; font-size: 13.5px; }
 .acc-balance { font-size: 20px; font-weight: 800; letter-spacing: -.8px; font-variant-numeric: tabular-nums; }
+.acc-right { text-align: right; }
+
+/* ------------------------------------------------------------------ 예비비 · 카드 결제 예정 (전월 사용분)
+   통장 합계 옆에 이번 달 카드 결제 예정 합계를, 카드마다 전월 사용액과 이번 달 누적 사용을 보여 줍니다.
+   색은 테마 변수만 써서 4개 테마에 그대로 어울립니다. */
+.bill-summary .card-head { flex-wrap: wrap; }
+.bill-sum { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: var(--surface-2); }
+.bill-sum-item { padding: 13px 16px; min-width: 0; }
+.bill-sum-item + .bill-sum-item { border-left: 1px solid var(--line); }
+.bill-sum-label { font-size: 11.5px; color: var(--muted); letter-spacing: -.2px; }
+.bill-sum-value {
+  margin-top: 3px;
+  font-size: clamp(19px, 2.4vw, 26px);
+  font-weight: 800; letter-spacing: -1px; line-height: 1.2;
+  color: var(--text-strong); font-variant-numeric: tabular-nums;
+}
+.bill-sum-value small { font-size: .56em; font-weight: 700; margin-left: 2px; }
+.bill-sum-value.neg { color: var(--danger); }
+.bill-sum-sub { margin-top: 2px; font-size: 11px; color: var(--muted); }
+.bill-note { margin-top: 10px; line-height: 1.55; }
+
+.acc-card-bill header { align-items: flex-start; flex-wrap: wrap; row-gap: 4px; }
+.acc-card-bill header > div:first-child { min-width: 0; }
+.bill-head { text-align: right; flex: 0 1 auto; margin-left: auto; }
+.bill-amount {
+  font-size: 21px; font-weight: 800; letter-spacing: -.9px; line-height: 1.15;
+  color: var(--danger); font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.bill-amount small { font-size: .56em; font-weight: 700; margin-left: 2px; }
+.bill-when { font-size: 11px; color: var(--muted); margin-top: 1px; }
+.bill-box {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  background: var(--surface-2); border: 1px solid var(--line); border-radius: 12px;
+  padding: 9px 12px; margin-bottom: 10px;
+}
+.bill-box-left { min-width: 0; }
+.bill-box-title { font-size: 12.5px; font-weight: 700; color: var(--text-strong); }
+.bill-box-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+.bill-box-total { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.bill-box-total b { font-size: 13.5px; color: var(--text-strong); font-variant-numeric: tabular-nums; }
+.bill-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.bill-pill {
+  display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 3px;
+  background: var(--primary-soft); color: var(--primary-ink);
+  border: 1px solid var(--primary-soft-2); border-radius: 12px;
+  padding: 6px 12px; font-size: 12px; font-weight: 700; letter-spacing: -.2px;
+}
+.bill-pill em { font-style: normal; font-weight: 500; font-size: 11px; opacity: .85; }
+.bill-actions { display: flex; gap: 6px; margin-left: auto; }
+.bill-actions .btn { white-space: nowrap; }
 .acc-entries { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; max-height: 190px; overflow-y: auto; }
 .acc-entry {
   display: grid;
@@ -1038,6 +1088,8 @@ svg.line { width: 100%; height: auto; display: block; }
   .fixed-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .acc-grid { grid-template-columns: minmax(0, 1fr); }
   .asset-inputs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bill-sum { grid-template-columns: minmax(0, 1fr); }
+  .bill-sum-item + .bill-sum-item { border-left: 0; border-top: 1px solid var(--line); }
 }
 
 @media (max-width: 620px) {
@@ -1067,6 +1119,13 @@ svg.line { width: 100%; height: auto; display: block; }
   .no-spend { font-size: 9px; padding: 0 4px; }
   .row-item { grid-template-columns: 100px minmax(0, 1fr) 92px 26px; }
   .entry-form { grid-template-columns: 1fr 1fr; }
+  .bill-sum-item { padding: 11px 13px; }
+  .bill-sum-value { font-size: 19px; letter-spacing: -.7px; }
+  .bill-amount { font-size: 18px; letter-spacing: -.6px; }
+  .bill-box { padding: 8px 10px; }
+  .bill-pill { font-size: 11.5px; padding: 5px 10px; }
+  .bill-pill em { font-size: 10.5px; }
+  .bill-actions { margin-left: 0; }
   .asset-inputs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .modal { border-radius: 16px; max-height: 94vh; }
   .modal .body { padding: 14px; }
