@@ -388,7 +388,27 @@ def main():
         shots.append(shot(page, 'soso-receipt-quick-method-quick-accounts.png'))
         ctx.close()
 
-        # ================================================================ 5. 폰(390px)
+        # ================================================================ 5. 설정 기본 결제수단이 목록에 없을 때 → 목록 첫 항목
+        fallback = seed_state()
+        fallback['accounts'] = [
+            {'id': 'acc-shinhan', 'name': '신한카드', 'kind': 'card', 'opening': 0, 'entries': []},
+            {'id': 'acc-life', 'name': '생활비 통장', 'kind': 'bank', 'opening': 300000, 'entries': []}
+        ]
+        ctx3, fb, fberr = new_page(browser, base, fallback)
+        open_receipt_manual(fb, base)
+        check('기본 결제수단이 목록에 없으면 영수증은 목록 첫 항목(신한카드)',
+              fb.locator('#receiptMethodSelect').input_value() == '신한카드',
+              fb.locator('#receiptMethodSelect').input_value())
+        check('기본값이 없을 때 직접 입력 칸은 숨김', fb.locator('#receiptMethodCustom').is_hidden())
+        fb.goto(base + '?quick=1', wait_until='load')
+        fb.wait_for_timeout(500)
+        fb_on = fb.evaluate(
+            "Array.from(document.querySelectorAll('#quickMethods .quick-chip.method.on')).map(function(b){return b.textContent.trim();})")
+        check('기본 결제수단이 목록에 없으면 빠른 입력도 목록 첫 항목', fb_on == ['[카드] 신한카드'], fb_on)
+        check('목록에 없는 기본값을 직접 입력으로 열지 않음', fb.locator('#quickMethodCustom').is_hidden())
+        ctx3.close()
+
+        # ================================================================ 6. 폰(390px)
         ctx2, m, merr = new_page(browser, base + '?quick=1', seed_state(), width=390, height=844, mobile=True)
         m.wait_for_timeout(500)
         check('모바일: 빠른 입력 결제수단 칩 보임', m.locator('#quickMethods .quick-chip.method').count() >= 4)

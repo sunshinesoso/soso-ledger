@@ -188,7 +188,7 @@
   /* 빠른 입력의 결제수단 기본값 — 예비비 탭의 카드·통장 목록(txMethodOptions)과 맞춥니다.
      · 지난번에 고른 값이 목록에 있으면 그 값
      · 목록에 없는 이름이면 ‘직접 입력...’ 상태로 그 값을 살림
-     · 저장된 값이 없으면 설정의 기본 결제수단, 그것도 없으면 목록 첫 항목
+     · 저장된 값이 없으면 설정의 기본 결제수단(목록에 있을 때), 없으면 목록 첫 항목
      · 직접 입력을 골라 둔 상태(글자 없이)도 그대로 기억합니다 */
   function quickMethodDefault(savedUI) {
     var s = savedUI || {};
@@ -204,14 +204,22 @@
       if (hit) return { method: hit, methodCustom: '', customOn: false };
       return { method: saved, methodCustom: saved, customOn: true };
     }
+    /* 설정의 기본 결제수단은 목록에 있을 때만 쓰고, 없으면 목록 첫 항목(예비비 카드→통장→현금) */
     var def = String(state.settings.defaultMethod || '').trim();
     if (def) {
       var defHit = C.matchMethodName(def, names);
       if (defHit) return { method: defHit, methodCustom: '', customOn: false };
-      return { method: def, methodCustom: def, customOn: true };
     }
     var first = names.length ? names[0] : '';
     return { method: first, methodCustom: '', customOn: !first };
+  }
+
+  /* 영수증 모달의 처음 결제수단 — 설정 기본값이 목록에 있으면 그 값, 없으면 목록 첫 항목 */
+  function defaultReceiptMethod() {
+    var names = txMethodOptions().map(function (o) { return o.value; });
+    var def = String(state.settings.defaultMethod || '').trim();
+    var hit = C.matchMethodName(def, names);
+    return hit || (names.length ? names[0] : '');
   }
 
   function quickDefaults(savedUI) {
@@ -1974,7 +1982,7 @@
   function emptyReceipt() {
     return {
       img: '', mime: '', items: [], rows: [], total: '', date: C.todayStr(),
-      method: state.settings.defaultMethod || '', methodCustom: '', customOn: false,
+      method: defaultReceiptMethod(), methodCustom: '', customOn: false,
       store: '', status: 'idle', error: '', notice: '', manual: false
     };
   }
