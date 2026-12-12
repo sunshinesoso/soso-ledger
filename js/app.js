@@ -1435,7 +1435,9 @@
       '</select>' +
       '<input id="txMethodCustom" class="tx-method-custom" type="text" data-action="tx-method-custom" value="' + esc(customMethod) + '"' +
       ' placeholder="결제수단 직접 입력"' + (pickMethod === TX_METHOD_CUSTOM ? '' : ' hidden') + '>' +
-      (methodOpts.length > 1 ? '' : '<div class="tx-hint tiny" id="txMethodHint">통장·카드는 예비비 탭에서 추가하면 여기 목록에 나와요.</div>') +
+      ((pickMethod === TX_METHOD_CUSTOM && customMethod)
+        ? '<div class="tx-hint tiny" id="txMethodHint">‘' + esc(customMethod) + '’는 계좌 목록에 없어 직접 입력으로 열었어요. 예비비 탭에서 카드·통장으로 추가하면 목록에서 고를 수 있어요.</div>'
+        : (methodOpts.length > 1 ? '' : '<div class="tx-hint tiny" id="txMethodHint">통장·카드는 예비비 탭에서 추가하면 여기 목록에 나와요.</div>')) +
       '</div>';
 
     var fixedField = txFixedBlockHTML(curMonth, date, memoVal, type);
