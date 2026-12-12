@@ -1792,3 +1792,68 @@ body[data-theme="chiikawa"] .lock-key.fn { background: #fff5f7; color: #a9848d; 
   .billing-add select { flex: 1 1 96px; min-width: 84px; }
   .billing-add .btn { flex: 0 0 auto; padding: 8px 12px; }
 }
+
+/* ================================================================ 결제 수단 목록 · 매달 고정지출 (v1.6.11) */
+/* 내역 입력 — 결제 수단 드롭다운 + 직접 입력 */
+.tx-method-custom { margin-top: 6px; }
+.tx-hint.tiny { font-size: 10.5px; padding: 6px 9px; }
+
+/* ☑ 매달 나가는 고정지출에도 등록 */
+.tx-fixed-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+.tx-fixed-toggle input { width: 17px; height: 17px; accent-color: var(--primary); flex: 0 0 auto; }
+.tx-fixed-toggle.on { border-color: var(--primary); background: var(--primary-soft); color: var(--primary-ink); }
+.tx-fixed-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--primary-soft-2);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.tx-fixed-body[hidden] { display: none; }
+.tx-fixed-body .tx-hint { margin: 0; }
+
+/* 고정지출 탭 — 이름 옆 ‘매월 12일’ 민트 배지 */
+.gi-row .gi-name { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.gi-row .gi-name .gi-name-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fixed-day-badge {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: var(--primary-soft);
+  color: var(--primary-ink);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: -.2px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 620px) {
+  .fixed-day-badge { font-size: 9px; padding: 1px 4px; }
+}
+
+/* 항목 모달의 ‘저축 항목’ 체크박스가 입력칸 폭을 다 차지하지 않게 */
+.field label > input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  margin: 0 5px 0 0;
+  border: 0;
+  background: none;
+  accent-color: var(--primary);
+  vertical-align: -3px;
+}

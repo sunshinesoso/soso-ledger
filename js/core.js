@@ -121,6 +121,30 @@
 
   function dateStr(key, day) { return key + '-' + pad2(day); }
 
+  /* ---------------------------------------------------------------- 고정지출 지출일자 */
+  /* 매달 나가는 고정지출의 ‘매달 지출 일자’ — 1~31 정수, 말일은 'last', 정하지 않았으면 0.
+     예전 기록(숫자 없음·0)은 그대로 0으로 두어 캘린더에서 1일에 담깁니다. */
+  function normalizeFixedDay(v) {
+    if (v === 'last' || String(v == null ? '' : v).toLowerCase() === 'last') return 'last';
+    var n = Math.round(num(v));
+    return (isFinite(n) && n >= 1 && n <= 31) ? n : 0;
+  }
+
+  /* '매월 12일' / '매월 말일' / '' */
+  function fixedDayLabel(day) {
+    var d = normalizeFixedDay(day);
+    if (d === 'last') return '매월 말일';
+    return d ? '매월 ' + d + '일' : '';
+  }
+
+  /* 그 달에 실제로 며칠인지 — 말일이면 그 달 마지막 날(2월 28/29일 등), 정하지 않았으면 0 */
+  function fixedDayOfMonth(day, ym) {
+    var d = normalizeFixedDay(day);
+    if (d === 'last') return daysInMonth(ym);
+    if (!d) return 0;
+    return Math.min(d, daysInMonth(ym));
+  }
+
   /* ---------------------------------------------------------------- 할부 */
   /* 개월 수를 실제 입력할 수 있는 값으로 다듬습니다(1~36). */
   function instMonths(v) {
@@ -342,7 +366,7 @@
       actual: actual,
       category: category,
       kind: o.kind === 'saving' ? 'saving' : 'fixed',
-      day: num(o.day) || 0,
+      day: normalizeFixedDay(o.day),
       method: o.method || ''
     };
   }
@@ -488,7 +512,7 @@
           actual: actual,
           category: it.category || FIXED_CATEGORY,
           kind: it.kind === 'saving' ? 'saving' : 'fixed',
-          day: num(it.day),
+          day: normalizeFixedDay(it.day),
           /* 예상이 0(미정)이면 초과 판정하지 않음 */
           over: expected > 0 && actual > expected,
           diff: expected - actual
@@ -617,7 +641,8 @@
       (g.items || []).forEach(function (it) {
         var amt = num(it.actual);
         if (!amt) return;
-        var d = num(it.day);
+        /* 말일('last')은 그 달 마지막 날에 담습니다 */
+        var d = fixedDayOfMonth(it.day, ym);
         if (d >= 1 && d <= total) fixedByDay[d] = (fixedByDay[d] || 0) + amt;
         else undated += amt;
       });
@@ -1156,7 +1181,7 @@
             actual: 0,
             category: it.category || FIXED_CATEGORY,
             kind: it.kind === 'saving' ? 'saving' : 'fixed',
-            day: num(it.day),
+            day: normalizeFixedDay(it.day),
             method: it.method || ''
           };
         })
@@ -1164,6 +1189,92 @@
     });
     var base = mode === 'merge' ? target.fixedGroups : [];
     return Object.assign({}, target, { fixedGroups: base.concat(groups) });
+  }
+
+  /* 새 달을 만들 때 이어받을 고정지출 달 — 그 달보다 앞선 달 중 항목이 있는 가장 가까운 달.
+     매달 나가는 고정지출(예상·지출일자·분류·결제수단)이 다음 달에도 그대로 이어지도록 합니다. */
+  function previousFixedMonth(months, ym) {
+    var map = (months && typeof months === 'object') ? months : {};
+    var keys = Object.keys(map).filter(function (k) { return isYM(k) && k < ym; }).sort();
+    for (var i = keys.length - 1; i >= 0; i--) {
+      var m = map[keys[i]];
+      var has = m && Array.isArray(m.fixedGroups) && m.fixedGroups.some(function (g) {
+        return g && Array.isArray(g.items) && g.items.length > 0;
+      });
+      if (has) return m;
+    }
+    return null;
+  }
+
+  /* 내역 입력에서 ‘매달 나가는 고정지출에도 등록’을 체크했을 때 부르는 함수.
+     - 이번 달: 고른 그룹(없으면 만듦)에 항목을 넣습니다. 같은 이름 항목이 있으면
+       예상(예산)은 그대로 두고 비어 있을 때만 이번 금액으로 채우며, 실지출·지출일자를 맞춥니다.
+     - 이미 만들어 둔 다음 달들: 같은 이름 그룹이 있으면 그 그룹에도 항목을 넣어(실지출 0)
+       다음 달부터도 같은 지출일자로 이어지게 합니다. 없던 그룹은 다음 달에 만들지 않습니다.
+     반환: { ym, group, item, months: [반영한 달], created } */
+  function registerFixedFromTx(months, opts) {
+    var o = opts || {};
+    var map = (months && typeof months === 'object') ? months : {};
+    var ym = isYM(o.ym) ? o.ym : todayStr().slice(0, 7);
+    var groupName = String(o.groupName == null ? '' : o.groupName).trim() || FIXED_CATEGORY;
+    var name = String(o.name == null ? '' : o.name).trim() || '고정지출';
+    var amount = Math.abs(round(o.amount));
+    var day = normalizeFixedDay(o.day);
+    var method = String(o.method == null ? '' : o.method);
+    var category = String(o.category || FIXED_CATEGORY);
+    var touched = [];
+    var created = false;
+
+    function apply(month, isCurrent) {
+      if (!month || typeof month !== 'object') return false;
+      var groups = Array.isArray(month.fixedGroups) ? month.fixedGroups : (month.fixedGroups = []);
+      var g = null;
+      groups.forEach(function (x) {
+        if (!g && x && String(x.name == null ? '' : x.name).trim() === groupName) g = x;
+      });
+      if (!g) {
+        if (!isCurrent) return false;   /* 다음 달에는 이미 있는 그룹에만 넣습니다 */
+        g = { id: uid('g'), name: groupName, items: [] };
+        groups.push(g);
+      }
+      if (!Array.isArray(g.items)) g.items = [];
+      var it = null;
+      g.items.forEach(function (x) {
+        if (!it && x && String(x.name == null ? '' : x.name).trim() === name) it = x;
+      });
+      if (it) {
+        if (isCurrent) {
+          if (!num(it.expected)) it.expected = amount;
+          if (!num(it.actual)) it.actual = amount;
+          if (day) it.day = day;
+          if (method) it.method = method;
+          if (!it.category) it.category = category;
+        }
+        return true;
+      }
+      it = {
+        id: uid('i'),
+        name: name,
+        expected: amount,
+        actual: isCurrent ? amount : 0,
+        category: category,
+        kind: 'fixed',
+        day: day,
+        method: method
+      };
+      g.items.push(it);
+      if (isCurrent) created = true;
+      return true;
+    }
+
+    if (apply(map[ym], true)) touched.push(ym);
+    Object.keys(map).sort().forEach(function (k) {
+      if (!isYM(k) || k <= ym) return;
+      var m = map[k];
+      if (!m || !Array.isArray(m.fixedGroups) || !m.fixedGroups.length) return;
+      if (apply(m, false)) touched.push(k);
+    });
+    return { ym: ym, group: groupName, item: name, months: touched, created: created };
   }
 
   /* ---------------------------------------------------------------- 샘플 데이터 */
@@ -1525,6 +1636,11 @@
     extractJson: extractJson, parseReceiptPayload: parseReceiptPayload,
     receiptRowsFromItems: receiptRowsFromItems,
     copyFixedStructure: copyFixedStructure,
+    previousFixedMonth: previousFixedMonth,
+    registerFixedFromTx: registerFixedFromTx,
+    normalizeFixedDay: normalizeFixedDay,
+    fixedDayLabel: fixedDayLabel,
+    fixedDayOfMonth: fixedDayOfMonth,
     emptyCardGroups: emptyCardGroups,
     clearDataKeepCards: clearDataKeepCards,
     resetKeepFixedExpected: resetKeepFixedExpected,

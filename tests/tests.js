@@ -448,6 +448,86 @@
         ym: '2026-12', fixedGroups: [{ name: 'X', items: [{ name: 'x', expected: 1, actual: 2 }] }]
       }), 'merge').fixedGroups.length, 2);
 
+    /* ---------------------------------------------------- 매달 고정지출 지출 일자(day) */
+    eq('지출 일자: 숫자는 1~31 그대로', [C.normalizeFixedDay(12), C.normalizeFixedDay('7')], [12, 7]);
+    eq('지출 일자: 말일은 last', [C.normalizeFixedDay('last'), C.normalizeFixedDay('LAST')], ['last', 'last']);
+    eq('지출 일자: 0·빈 값·범위 밖은 0', [C.normalizeFixedDay(0), C.normalizeFixedDay(''), C.normalizeFixedDay(null), C.normalizeFixedDay(32)], [0, 0, 0, 0]);
+    eq('지출 일자 배지 글자', [C.fixedDayLabel(12), C.fixedDayLabel('last'), C.fixedDayLabel(0)], ['매월 12일', '매월 말일', '']);
+    eq('말일은 그 달 마지막 날',
+      [C.fixedDayOfMonth('last', '2026-02'), C.fixedDayOfMonth('last', '2024-02'), C.fixedDayOfMonth('last', '2026-12')],
+      [28, 29, 31]);
+    eq('31일은 짧은 달에서 그 달 말일로', [C.fixedDayOfMonth(31, '2026-04'), C.fixedDayOfMonth(5, '2026-04')], [30, 5]);
+
+    var dayState = C.normalizeState({ months: { '2026-12': { ym: '2026-12', fixedGroups: [{ name: '구독·통신', items: [
+      { name: '넷플릭스', expected: 17000, actual: 0, day: 'last' },
+      { name: '유튜브', expected: 14900, actual: 0, day: '12' }
+    ] }] } } });
+    var dayItems = dayState.months['2026-12'].fixedGroups[0].items;
+    eq('정규화: 말일(last) 지출일자 유지', dayItems[0].day, 'last');
+    eq('정규화: 숫자 지출일자 유지(문자열도 숫자로)', dayItems[1].day, 12);
+    eq('고정지출 합계에도 지출일자가 살아 있음', C.fixedTotals(dayState.months['2026-12']).groups[0].items[0].day, 'last');
+
+    var lastCopy = C.copyFixedStructure(
+      C.normalizeMonth('2026-11', { ym: '2026-11', fixedGroups: [{ name: '구독·통신', items: [{ name: '넷플릭스', expected: 17000, actual: 17000, day: 'last' }] }] }),
+      C.normalizeMonth('2026-12', { ym: '2026-12' }));
+    eq('월 복사: 말일 지출일자도 그대로', lastCopy.fixedGroups[0].items[0].day, 'last');
+    eq('월 복사: 이번 달 실지출은 0으로', lastCopy.fixedGroups[0].items[0].actual, 0);
+
+    var calLast = C.calendarMonth(C.normalizeMonth('2026-12', {
+      ym: '2026-12', fixedGroups: [{ name: '구독·통신', items: [{ name: '넷플릭스', expected: 17000, actual: 17000, day: 'last' }] }]
+    }), { today: '2026-12-31' });
+    eq('캘린더: 말일 고정지출은 그 달 마지막 날에', [calLast[30].fixed, calLast[0].fixed], [17000, 0]);
+
+    var monthMap = {
+      '2026-10': C.normalizeMonth('2026-10', { ym: '2026-10' }),
+      '2026-11': C.normalizeMonth('2026-11', { ym: '2026-11', fixedGroups: [{ name: '국민카드', items: [{ name: '통신비', expected: 50000, actual: 50000, day: 15 }] }] }),
+      '2026-12': C.normalizeMonth('2026-12', { ym: '2026-12' })
+    };
+    eq('새 달: 항목이 있는 가장 가까운 앞 달을 이어받음',
+      C.previousFixedMonth(monthMap, '2027-01') && C.previousFixedMonth(monthMap, '2027-01').ym, '2026-11');
+    eq('새 달: 앞 달이 없으면 null', C.previousFixedMonth({}, '2027-01'), null);
+
+    /* ---------------------------------------------------- 내역 입력 → 매달 고정지출 등록 */
+    var regMap = {
+      '2026-12': C.normalizeMonth('2026-12', { ym: '2026-12' }),
+      '2027-01': C.normalizeMonth('2027-01', { ym: '2027-01', fixedGroups: [
+        { name: '구독·통신', items: [] },
+        { name: '국민카드', items: [{ name: '통신비', expected: 50000, actual: 50000, day: 15 }] }
+      ] }),
+      '2027-02': C.normalizeMonth('2027-02', { ym: '2027-02', fixedGroups: [
+        { name: '국민카드', items: [{ name: '통신비', expected: 50000, actual: 0, day: 15 }] }
+      ] })
+    };
+    var reg = C.registerFixedFromTx(regMap, {
+      ym: '2026-12', groupName: '구독·통신', name: '넷플릭스', amount: 17000, day: 12, method: '신한카드', category: '통신'
+    });
+    var regGroup = regMap['2026-12'].fixedGroups[0];
+    eq('고정지출 등록: 이번 달에 그룹 생성', [regMap['2026-12'].fixedGroups.length, regGroup.name], [1, '구독·통신']);
+    eq('고정지출 등록: 예상·실지출·지출일자', [regGroup.items[0].expected, regGroup.items[0].actual, regGroup.items[0].day], [17000, 17000, 12]);
+    eq('고정지출 등록: 결제수단·분류', [regGroup.items[0].method, regGroup.items[0].category], ['신한카드', '통신']);
+    var jan = regMap['2027-01'].fixedGroups.filter(function (x) { return x.name === '구독·통신'; })[0];
+    ok('고정지출 등록: 이미 있는 다음 달에도 같은 그룹에 추가',
+      !!jan && jan.items.length === 1 && [jan.items[0].expected, jan.items[0].actual, jan.items[0].day].join(',') === '17000,0,12', jan && jan.items);
+    eq('고정지출 등록: 없던 그룹은 다음 달에 만들지 않음', regMap['2027-02'].fixedGroups.length, 1);
+    eq('고정지출 등록: 반영한 달 목록', reg.months.join(','), '2026-12,2027-01');
+
+    var reg2 = C.registerFixedFromTx(regMap, {
+      ym: '2026-12', groupName: '구독·통신', name: '넷플릭스', amount: 17500, day: 'last', method: '신한카드', category: '통신'
+    });
+    var reg2Item = regMap['2026-12'].fixedGroups[0].items[0];
+    ok('고정지출 등록: 같은 이름은 중복으로 만들지 않음', regMap['2026-12'].fixedGroups[0].items.length === 1 && !reg2.created, reg2Item);
+    eq('고정지출 등록: 손으로 적은 실지출은 덮지 않음', reg2Item.actual, 17000);
+    eq('고정지출 등록: 지출 일자는 고른 값으로 바뀜', reg2Item.day, 'last');
+    eq('고정지출 등록: 예상(예산)은 그대로', reg2Item.expected, 17000);
+
+    var fillMap = { '2026-12': C.normalizeMonth('2026-12', { ym: '2026-12', fixedGroups: [
+      { name: '구독·통신', items: [{ name: '넷플릭스', expected: 0, actual: 0, day: 0 }] }
+    ] }) };
+    C.registerFixedFromTx(fillMap, { ym: '2026-12', groupName: '구독·통신', name: '넷플릭스', amount: 17000, day: 12 });
+    eq('고정지출 등록: 비어 있던 예상·실지출·지출일자를 채움',
+      (function () { var it = fillMap['2026-12'].fixedGroups[0].items[0]; return [it.expected, it.actual, it.day]; })(),
+      [17000, 17000, 12]);
+
     /* ---------------------------------------------------- 빠른 입력(퀵 모드) */
     ok('빠른 입력: 칩 7개', C.QUICK_CATEGORIES.length === 7, C.QUICK_CATEGORIES.length);
     ok('빠른 입력: 칩 카테고리는 모두 기존 카테고리', C.QUICK_CATEGORIES.every(function (q) {

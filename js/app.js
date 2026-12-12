@@ -132,7 +132,13 @@
     if (!state.months[ym]) {
       var prev = state.months[C.addMonths(ym, -1)];
       var salary = prev ? prev.salary : (C.num(state.settings.defaultSalary) || 0);
-      state.months[ym] = C.emptyMonth(ym, salary);
+      var month = C.emptyMonth(ym, salary);
+      /* 매달 나가는 고정지출은 다음 달에도 그대로 이어집니다 —
+         바로 앞 달(없으면 항목이 있는 가장 가까운 앞 달)의 구조를 실지출 0으로 복사합니다.
+         지출 일자(day)도 함께 복사되어 캘린더·고정지출 탭에 같은 날로 표시됩니다. */
+      var carry = C.previousFixedMonth(state.months, ym);
+      if (carry) month = C.copyFixedStructure(carry, month, 'replace');
+      state.months[ym] = month;
       persist(null, { auto: true });   /* 사용자가 고친 게 아니라 화면을 그리려고 만든 빈 달 */
     }
     return state.months[ym];
@@ -583,8 +589,12 @@
   /* 고정지출 금액 칸(예상·실지출)은 `120000+45000`처럼 +로 이어 적으면 합산해 저장합니다.
      폰·태블릿 키보드에서도 +를 바로 칠 수 있게 inputmode 는 text 로 둡니다. */
   function fixedItemRow(g, it) {
+    var dayLabel = it.day ? C.fixedDayLabel(it.day) : '';
     return '<div class="gi-row">' +
-      '<button type="button" class="gi-name" data-action="edit-item" data-gid="' + esc(g.id) + '" data-iid="' + esc(it.id) + '" title="항목 수정">' + esc(it.name) + '</button>' +
+      '<button type="button" class="gi-name" data-action="edit-item" data-gid="' + esc(g.id) + '" data-iid="' + esc(it.id) + '" title="항목 수정">' +
+      '<span class="gi-name-t">' + esc(it.name) + '</span>' +
+      (dayLabel ? '<span class="fixed-day-badge">' + esc(dayLabel) + '</span>' : '') +
+      '</button>' +
       '<input class="amt" type="text" inputmode="text" data-action="fixed-expected" data-gid="' + esc(g.id) + '" data-iid="' + esc(it.id) + '" value="' + (it.expected ? C.won(it.expected) : '') + '" title="120000+45000 처럼 +로 이어 적으면 합산됩니다" aria-label="' + esc(it.name) + ' 예상지출">' +
       '<input class="amt' + (it.over ? ' over' : '') + '" type="text" inputmode="text" data-action="fixed-actual" data-gid="' + esc(g.id) + '" data-iid="' + esc(it.id) + '" value="' + (it.actual ? C.won(it.actual) : '') + '" title="120000+45000 처럼 +로 이어 적으면 합산됩니다" aria-label="' + esc(it.name) + ' 실지출">' +
       '<button type="button" class="gi-del" data-action="del-item" data-gid="' + esc(g.id) + '" data-iid="' + esc(it.id) + '" aria-label="' + esc(it.name) + ' 삭제">×</button>' +
@@ -1209,7 +1219,7 @@
     var methodEl = document.getElementById('txMethod');
     var date = (dateEl && dateEl.value) || C.todayStr();
     var amount = C.num(amtEl ? amtEl.value : '');
-    var method = methodEl ? methodEl.value.trim() : '';
+    var method = txMethodValue() || (methodEl ? methodEl.value.trim() : '');
     if (months < 2 || amount <= 0) {
       box.hidden = true;
       box.innerHTML = '';
@@ -1236,10 +1246,108 @@
       '<div class="ip-sub ip-hint">' + esc(hint) + '</div>';
   }
 
+  /* ---------------------------------------------------------------- 결제 수단 목록 */
+  /* 예비비 탭에 등록한 통장·카드를 결제 수단 목록으로 보여 줍니다.
+     저장 값은 계좌 이름 그대로라 카드별 사용액(cardUsage)·이체 계산과도 그대로 맞습니다. */
+  var TX_METHOD_CUSTOM = '__custom__';
+
+  function txMethodOptions() {
+    var cards = [], banks = [];
+    accountList().forEach(function (a) {
+      if (!a || !a.name) return;
+      (a.kind === 'card' ? cards : banks).push(a);
+    });
+    var opts = [];
+    cards.forEach(function (a) { opts.push({ value: a.name, label: '[카드] ' + a.name }); });
+    banks.forEach(function (a) { opts.push({ value: a.name, label: '[통장] ' + a.name }); });
+    opts.push({ value: '현금', label: '현금' });
+    return opts;
+  }
+
+  /* 지금 모달에 고른 결제수단 값 (직접 입력 포함) */
+  function txMethodValue() {
+    var sel = document.getElementById('txMethodSelect');
+    if (!sel) {
+      var old = document.getElementById('txMethod');   /* 예전 자유 입력 칸(있을 때만) */
+      return old ? old.value.trim() : '';
+    }
+    if (sel.value === TX_METHOD_CUSTOM) {
+      var custom = document.getElementById('txMethodCustom');
+      return custom ? custom.value.trim() : '';
+    }
+    return String(sel.value || '').trim();
+  }
+
+  /* 지금 모달의 ‘매달 지출 일자’ 선택 값 — 1~31 또는 'last' */
+  function txFixedDayValue() {
+    var el = document.getElementById('txFixedDay');
+    return C.normalizeFixedDay(el ? el.value : '');
+  }
+
+  /* 사용자가 직접 고친 칸은 메모·날짜를 따라가지 않습니다 */
+  var txFixedTouched = { name: false, day: false };
+
+  /* 내역 입력의 ‘매달 나가는 고정지출에도 등록’ 블록 (지출일 때만 보임) */
+  function txFixedBlockHTML(m, date, memoVal, type) {
+    var groups = (m.fixedGroups || []);
+    var groupOpts = groups.map(function (g) {
+      return '<option value="' + esc(g.id) + '">' + esc(g.name) + '</option>';
+    }).join('') + '<option value="__new__">＋ 새 그룹 만들기</option>';
+    var daySel = C.normalizeFixedDay(String(date || C.todayStr()).slice(8, 10));
+    var dayOpts = '';
+    for (var d = 1; d <= 31; d++) {
+      dayOpts += '<option value="' + d + '"' + (daySel === d ? ' selected' : '') + '>매월 ' + d + '일</option>';
+    }
+    dayOpts += '<option value="last"' + (daySel === 'last' ? ' selected' : '') + '>매월 말일</option>';
+    return '<div class="field full tx-fixed-block" id="txFixedBlock"' + (type === 'expense' ? '' : ' hidden') + '>' +
+      '<label class="tx-fixed-toggle" for="txFixed"><input type="checkbox" id="txFixed" data-action="tx-fixed-toggle">' +
+      '<span>매달 나가는 고정지출에도 등록</span></label>' +
+      '<div class="tx-fixed-body" id="txFixedBody" hidden>' +
+      '<div class="form-grid">' +
+      '<div class="field"><label for="txFixedGroup">고정지출 그룹</label>' +
+      '<select id="txFixedGroup" data-action="tx-fixed-group">' + groupOpts + '</select></div>' +
+      '<div class="field"><label for="txFixedDay">매달 지출 일자</label>' +
+      '<select id="txFixedDay" data-action="tx-fixed-day">' + dayOpts + '</select></div>' +
+      '<div class="field full" id="txFixedNewGroupField" hidden><label for="txFixedNewGroup">새 그룹 이름</label>' +
+      '<input id="txFixedNewGroup" type="text" placeholder="예: 구독·통신"></div>' +
+      '<div class="field full"><label for="txFixedName">고정지출 항목명</label>' +
+      '<input id="txFixedName" type="text" data-action="tx-fixed-name" value="' + esc(memoVal || '') + '" placeholder="예: 넷플릭스"></div>' +
+      '</div>' +
+      '<div class="tx-hint">이번 달 실지출에도 반영되고, 다음 달부터 설정한 지출 일자와 함께 유지돼요.</div>' +
+      '</div></div>';
+  }
+
+  /* 날짜를 바꾸면 ‘매달 지출 일자’도 그 날짜의 일로 맞춥니다(사용자가 직접 고른 뒤에는 그대로) */
+  function onTxDateChange(el) {
+    if (txFixedTouched.day) return;
+    var sel = document.getElementById('txFixedDay');
+    if (!sel) return;
+    var d = C.normalizeFixedDay(String(el.value || '').slice(8, 10));
+    if (d) sel.value = String(d);
+  }
+
+  /* 체크했을 때의 기본값 — 그룹은 첫 그룹, 항목명은 내용 칸 값, 날짜는 날짜 칸의 일 */
+  function syncTxFixedDefaults() {
+    var gsel = document.getElementById('txFixedGroup');
+    if (gsel && !gsel.value && gsel.options.length) gsel.value = gsel.options[0].value;
+    var daySel = document.getElementById('txFixedDay');
+    var dateEl = document.getElementById('txDate');
+    if (daySel && !txFixedTouched.day && dateEl) {
+      var d = C.normalizeFixedDay(String(dateEl.value || '').slice(8, 10));
+      if (d) daySel.value = String(d);
+    }
+    var nameEl = document.getElementById('txFixedName');
+    var memoEl = document.getElementById('txMemo');
+    if (nameEl && !txFixedTouched.name && memoEl) nameEl.value = memoEl.value;
+    var ngField = document.getElementById('txFixedNewGroupField');
+    if (gsel && ngField) ngField.hidden = gsel.value !== '__new__';
+  }
+
   function openTxModal(opts) {
     var o = opts || {};
     var d = o.draft || null;   /* 계좌를 그 자리에서 추가하고 다시 열 때 입력값을 이어받습니다 */
-    ensureMonth(ui.ym);
+    var curMonth = ensureMonth(ui.ym);
+    txFixedTouched = { name: false, day: false };
     var tx = o.tx;
     var isEdit = !!tx;
     var type = tx ? tx.type : (d ? d.type : (o.type || 'expense'));
@@ -1310,6 +1418,28 @@
       '<div class="tx-hint" id="txIncomeHint">저장하면 고른 통장 잔액에 + 금액이 자동 반영돼요.</div>' +
       '</div>';
 
+    /* 결제 수단 — 예비비 탭의 통장·카드 계좌를 목록으로 보여 주고,
+       목록에 없는 결제수단(예: 페이코·쿠팡)은 ‘직접 입력...’으로 그대로 살립니다. */
+    var methodOpts = txMethodOptions();
+    var methodInList = methodOpts.some(function (x) { return x.value === methodVal; });
+    var pickMethod = methodInList ? methodVal : (methodVal ? TX_METHOD_CUSTOM : (methodOpts[0] ? methodOpts[0].value : TX_METHOD_CUSTOM));
+    var customMethod = methodInList ? '' : methodVal;
+    var methodField =
+      '<div class="field" id="txMethodField"' + (isTransfer || isIncome ? ' hidden' : '') + '>' +
+      '<label for="txMethodSelect">결제 수단 (목록)</label>' +
+      '<select id="txMethodSelect" data-action="tx-method-select">' +
+      methodOpts.map(function (x) {
+        return '<option value="' + esc(x.value) + '"' + (x.value === pickMethod ? ' selected' : '') + '>' + esc(x.label) + '</option>';
+      }).join('') +
+      '<option value="' + TX_METHOD_CUSTOM + '"' + (pickMethod === TX_METHOD_CUSTOM ? ' selected' : '') + '>직접 입력...</option>' +
+      '</select>' +
+      '<input id="txMethodCustom" class="tx-method-custom" type="text" data-action="tx-method-custom" value="' + esc(customMethod) + '"' +
+      ' placeholder="결제수단 직접 입력"' + (pickMethod === TX_METHOD_CUSTOM ? '' : ' hidden') + '>' +
+      (methodOpts.length > 1 ? '' : '<div class="tx-hint tiny" id="txMethodHint">통장·카드는 예비비 탭에서 추가하면 여기 목록에 나와요.</div>') +
+      '</div>';
+
+    var fixedField = txFixedBlockHTML(curMonth, date, memoVal, type);
+
     var instField = '';
     if (!isEdit) {
       instField =
@@ -1342,9 +1472,10 @@
       cats.map(function (c) {
         return '<option value="' + esc(c) + '"' + (catVal === c ? ' selected' : '') + '>' + esc(c) + '</option>';
       }).join('') + '</select></div>' +
-      '<div class="field" id="txMethodField"' + (isTransfer || isIncome ? ' hidden' : '') + '><label for="txMethod">결제수단</label><input id="txMethod" type="text" value="' + esc(methodVal) + '" placeholder="국민카드·현금 등"></div>' +
+      methodField +
       incomeField +
       '<div class="field full"><label for="txMemo">내용</label><input id="txMemo" type="text" value="' + esc(memoVal) + '" placeholder="예: 하나로마트 장보기"></div>' +
+      fixedField +
       instField +
       '<div class="tx-hint" id="txTransferHint"' + (isTransfer ? '' : ' hidden') + '>' +
       '※ 이체는 월 지출 합계에 포함되지 않고, 보내는 곳(-)·받는 곳(+) 계좌 잔액에만 반영돼요.' +
@@ -1368,7 +1499,7 @@
     return {
       type: typeEl ? typeEl.getAttribute('data-value') : 'expense',
       date: val('txDate'), amount: val('txAmount'), memo: val('txMemo'),
-      method: val('txMethod'), category: val('txCat'),
+      method: txMethodValue(), category: val('txCat'),
       from: val('txFrom'), to: val('txTo'), toAccount: val('txToAccount')
     };
   }
@@ -1492,7 +1623,7 @@
 
     var category = document.getElementById('txCat').value;
     /* 수입에는 결제수단이 없습니다 — 대신 입금 통장(to)을 남깁니다 */
-    var method = type === 'income' ? '' : document.getElementById('txMethod').value.trim();
+    var method = type === 'income' ? '' : txMethodValue();
     var toAcc = '';
     if (type === 'income') {
       var toEl = document.getElementById('txToAccount');
@@ -1501,6 +1632,35 @@
     var months = (id || type !== 'expense') ? 1 : txInstMonths();
     var patch = { date: date, type: type, category: category, memo: memo, amount: amount, method: method, source: 'manual' };
     if (type === 'income' && toAcc) patch.to = toAcc;
+
+    /* ☑ 매달 나가는 고정지출에도 등록 — 이번 달 실지출 + 다음 달부터 이어질 고정지출 */
+    var fixedOpt = null;
+    var fixedEl = document.getElementById('txFixed');
+    if (type === 'expense' && fixedEl && fixedEl.checked) {
+      var gsel = document.getElementById('txFixedGroup');
+      var gval = gsel ? gsel.value : '';
+      var groupName = '';
+      if (gval === '__new__' || !gval) {
+        var ng = document.getElementById('txFixedNewGroup');
+        groupName = ng ? ng.value.trim() : '';
+        if (!groupName) { toast('새 고정지출 그룹 이름을 입력해 주세요'); return; }
+      } else {
+        var gg = (m.fixedGroups || []).filter(function (x) { return x.id === gval; })[0] ||
+          ((state.months[ui.ym] || {}).fixedGroups || []).filter(function (x) { return x.id === gval; })[0];
+        groupName = gg ? gg.name : '';
+      }
+      var fnameEl = document.getElementById('txFixedName');
+      fixedOpt = {
+        ym: date.slice(0, 7),
+        groupName: groupName,
+        name: (fnameEl && fnameEl.value.trim()) || memo || '고정지출',
+        day: txFixedDayValue(),
+        amount: amount,
+        method: method,
+        category: category
+      };
+    }
+
     if (id) {
       updateTx(id, patch);
     } else if (months > 1) {
@@ -1508,18 +1668,20 @@
     } else {
       m.txs.push(Object.assign({ id: C.uid('tx') }, patch));
     }
+    var fixedInfo = fixedOpt ? C.registerFixedFromTx(state.months, fixedOpt) : null;
+    var fixedNote = fixedInfo ? ' · 고정지출 “' + fixedInfo.group + '”에도 넣었어요' : '';
     ui.ym = date.slice(0, 7);
     setMonth(ensureMonth(ui.ym));
     closeModal();
     render();
     var incomeAcc = (type === 'income' && toAcc) ? accountName(toAcc) : '';
-    if (id) toast(incomeAcc ? '내역을 수정했어요 — ' + incomeAcc + ' 잔액에 반영했습니다' : '내역을 수정했습니다');
+    if (id) toast((incomeAcc ? '내역을 수정했어요 — ' + incomeAcc + ' 잔액에 반영했습니다' : '내역을 수정했습니다') + fixedNote);
     else if (months > 1) {
       var first = C.instAmounts(amount, months)[0];
       toast(months + '개월 할부로 나눠 담았어요 (월 ' + C.won(first) + '원' +
-        (split.billingDay ? ' · 2회차부터 매월 ' + split.billingDay + '일' : '') + ')', 3000);
+        (split.billingDay ? ' · 2회차부터 매월 ' + split.billingDay + '일' : '') + ')' + fixedNote, 3000);
     } else if (incomeAcc) toast('수입을 저장했어요 — ' + incomeAcc + ' 잔액에 +' + C.won(amount) + '원 반영', 3000);
-    else toast('내역을 저장했습니다');
+    else toast('내역을 저장했습니다' + fixedNote);
   }
 
   /* ---------------------------------------------------------------- 영수증 AI */
@@ -2144,7 +2306,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.6.10 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.6.11 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }
@@ -2774,7 +2936,17 @@
       C.EXPENSE_CATEGORIES.map(function (c) {
         return '<option value="' + esc(c) + '"' + ((it ? it.category : '고정지출') === c ? ' selected' : '') + '>' + esc(c) + '</option>';
       }).join('') + '</select></div>' +
-      '<div class="field"><label for="itemDay">결제일 (1~31)</label><input id="itemDay" type="number" min="0" max="31" value="' + (it ? it.day : '') + '" placeholder="0"></div>' +
+      '<div class="field"><label for="itemDay">매달 지출 일자</label><select id="itemDay">' +
+      '<option value="">선택 안 함</option>' +
+      (function () {
+        var cur = C.normalizeFixedDay(it ? it.day : '');
+        var out = '';
+        for (var d = 1; d <= 31; d++) {
+          out += '<option value="' + d + '"' + (cur === d ? ' selected' : '') + '>매월 ' + d + '일</option>';
+        }
+        out += '<option value="last"' + (cur === 'last' ? ' selected' : '') + '>매월 말일</option>';
+        return out;
+      })() + '</select></div>' +
       '<div class="field"><label for="itemExpected">예상지출</label><input id="itemExpected" type="text" inputmode="text" value="' + (it && it.expected ? C.won(it.expected) : '') + '" placeholder="0" title="120000+45000 처럼 +로 이어 적으면 합산됩니다"></div>' +
       '<div class="field"><label for="itemActual">실지출</label><input id="itemActual" type="text" inputmode="text" value="' + (it ? (it.actual ? C.won(it.actual) : '') : '') + '" placeholder="0" title="120000+45000 처럼 +로 이어 적으면 합산됩니다"></div>' +
       '<div class="field full"><label><input type="checkbox" id="itemSaving" ' + (it && it.kind === 'saving' ? 'checked' : '') + '> 저축 항목 (저축·도약계좌 KPI에 포함)</label></div>' +
@@ -2794,7 +2966,7 @@
     C.fixedTotals(m).groups.forEach(function (g) {
       g.items.forEach(function (it) {
         if (!it.actual) return;
-        if ((it.day || 1) === day.day) fixedItems.push({ name: it.name, amount: it.amount, group: g.name, category: it.category });
+        if ((C.fixedDayOfMonth(it.day, m.ym) || 1) === day.day) fixedItems.push({ name: it.name, amount: it.amount, group: g.name, category: it.category });
       });
     });
     var list = day.txs.map(function (t) {
@@ -3116,6 +3288,9 @@
         if (catF) catF.hidden = isTransfer;
         var methodF = document.getElementById('txMethodField');
         if (methodF) methodF.hidden = isTransfer || isIncome;
+        /* 고정지출 등록은 지출에만 — 수입·이체로 바꾸면 칸을 접습니다 */
+        var fixedF = document.getElementById('txFixedBlock');
+        if (fixedF) fixedF.hidden = type !== 'expense';
         var incomeF = document.getElementById('txIncomeField');
         if (incomeF) incomeF.hidden = !isIncome;
         /* 수입·이체에는 할부가 없으니 칸을 접습니다 */
@@ -3211,7 +3386,7 @@
         var data = {
           name: name,
           category: document.getElementById('itemCat').value,
-          day: C.num(document.getElementById('itemDay').value),
+          day: C.normalizeFixedDay(document.getElementById('itemDay').value),
           expected: C.sumExpr(document.getElementById('itemExpected').value),
           actual: C.sumExpr(document.getElementById('itemActual').value),
           kind: document.getElementById('itemSaving').checked ? 'saving' : 'fixed'
@@ -3439,14 +3614,40 @@
     if (!action) {
       if (['receiptFile', 'receiptCamera', 'quickReceiptFile', 'quickReceiptCamera'].indexOf(el.id) >= 0) { onReceiptFile(el); return; }
       if (el.id === 'importFile') { onImportFile(el); return; }
-      if (el.id === 'txDate') { updateInstPreview(); return; }
-      if (el.id === 'txMethod') { updateInstPreview(); return; }
+      if (el.id === 'txDate') { onTxDateChange(el); updateInstPreview(); return; }
+      if (el.id === 'txMethod' || el.id === 'txMethodSelect' || el.id === 'txMethodCustom') { updateInstPreview(); return; }
       return;
     }
     switch (action) {
       case 'filter-type': ui.filter.type = el.value; render(); break;
       case 'filter-cat': ui.filter.cat = el.value; render(); break;
       case 'tx-inst': updateInstPreview(); break;
+
+      /* 결제 수단 목록 — ‘직접 입력...’을 고를 때만 입력칸을 보여 줍니다 */
+      case 'tx-method-select': {
+        var customEl = document.getElementById('txMethodCustom');
+        if (customEl) customEl.hidden = el.value !== TX_METHOD_CUSTOM;
+        updateInstPreview();
+        break;
+      }
+      case 'tx-method-custom': updateInstPreview(); break;
+
+      /* 매달 나가는 고정지출 등록 */
+      case 'tx-fixed-toggle': {
+        var fbody = document.getElementById('txFixedBody');
+        if (fbody) fbody.hidden = !el.checked;
+        var tgl = el.closest ? el.closest('.tx-fixed-toggle') : null;
+        if (tgl) tgl.classList.toggle('on', !!el.checked);
+        if (el.checked) syncTxFixedDefaults();
+        break;
+      }
+      case 'tx-fixed-group': {
+        var ngField = document.getElementById('txFixedNewGroupField');
+        if (ngField) ngField.hidden = el.value !== '__new__';
+        break;
+      }
+      case 'tx-fixed-day': txFixedTouched.day = true; break;
+      case 'tx-fixed-name': txFixedTouched.name = true; break;
 
       case 'fixed-expected':
       case 'fixed-actual': {
@@ -3508,10 +3709,17 @@
   function onInput(e) {
     var el = e.target;
     var action = el.getAttribute('data-action');
-    if (el.id === 'txAmount' || el.id === 'txInstCustom') {
+    if (el.id === 'txAmount' || el.id === 'txInstCustom' || el.id === 'txMethodCustom') {
       updateInstPreview();
       return;
     }
+    /* 내용(메모)을 적으면 고정지출 항목명도 따라갑니다 — 직접 고친 뒤에는 그대로 둡니다 */
+    if (el.id === 'txMemo') {
+      var fixedNameEl = document.getElementById('txFixedName');
+      if (fixedNameEl && !txFixedTouched.name) fixedNameEl.value = el.value;
+      return;
+    }
+    if (el.id === 'txFixedName') { txFixedTouched.name = true; return; }
     /* 결제수단을 고치면 그 카드의 청구일이 바로 미리보기에 반영됩니다 */
     if (el.id === 'txMethod') { updateInstPreview(); return; }
     if (el.id === 'quickAmount') {
