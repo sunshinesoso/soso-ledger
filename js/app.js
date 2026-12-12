@@ -121,7 +121,7 @@
   function saveUI() {
     try {
       localStorage.setItem(UI_KEY, JSON.stringify({
-        tab: ui.tab, ym: ui.ym, year: ui.year,
+        tab: ui.tab, ym: ui.ym, year: ui.year, fixedView: ui.fixedView,
         quickMethod: ui.quick ? ui.quick.method : '',
         quickCategory: ui.quick ? ui.quick.category : ''
       }));
@@ -240,6 +240,8 @@
       mode: quickRequested() && !receiptRequested() ? 'quick' : 'normal',
       quick: quickDefaults(savedUI),
       filter: { q: '', type: 'all', cat: 'all', hideFixed: true },
+      /* 고정지출 보기 방식 — 'group'(지출 그룹별) / 'method'(결제 수단별) */
+      fixedView: savedUI.fixedView === 'method' ? 'method' : 'group',
       receipt: null,
       dayDate: null
     };
@@ -588,12 +590,16 @@
   /* ================================================================ 고정지출 */
   /* 고정지출 금액 칸(예상·실지출)은 `120000+45000`처럼 +로 이어 적으면 합산해 저장합니다.
      폰·태블릿 키보드에서도 +를 바로 칠 수 있게 inputmode 는 text 로 둡니다. */
-  function fixedItemRow(g, it) {
+  function fixedItemRow(g, it, opts) {
+    var o = opts || {};
     var dayLabel = it.day ? C.fixedDayLabel(it.day) : '';
+    /* 결제 수단별 보기에서는 어느 지출 그룹의 항목인지도 함께 보여 줍니다 */
+    var tags = (o.groupBadge ? '<span class="fixed-group-badge">' + esc(g.name) + '</span>' : '') +
+      (dayLabel ? '<span class="fixed-day-badge">' + esc(dayLabel) + '</span>' : '');
     return '<div class="gi-row">' +
-      '<button type="button" class="gi-name" data-action="edit-item" data-gid="' + esc(g.id) + '" data-iid="' + esc(it.id) + '" title="항목 수정">' +
+      '<button type="button" class="gi-name' + (o.groupBadge ? ' stacked' : '') + '" data-action="edit-item" data-gid="' + esc(g.id) + '" data-iid="' + esc(it.id) + '" title="항목 수정">' +
       '<span class="gi-name-t">' + esc(it.name) + '</span>' +
-      (dayLabel ? '<span class="fixed-day-badge">' + esc(dayLabel) + '</span>' : '') +
+      (tags ? '<span class="gi-tags">' + tags + '</span>' : '') +
       '</button>' +
       '<input class="amt" type="text" inputmode="text" data-action="fixed-expected" data-gid="' + esc(g.id) + '" data-iid="' + esc(it.id) + '" value="' + (it.expected ? C.won(it.expected) : '') + '" title="120000+45000 처럼 +로 이어 적으면 합산됩니다" aria-label="' + esc(it.name) + ' 예상지출">' +
       '<input class="amt' + (it.over ? ' over' : '') + '" type="text" inputmode="text" data-action="fixed-actual" data-gid="' + esc(g.id) + '" data-iid="' + esc(it.id) + '" value="' + (it.actual ? C.won(it.actual) : '') + '" title="120000+45000 처럼 +로 이어 적으면 합산됩니다" aria-label="' + esc(it.name) + ' 실지출">' +
@@ -650,6 +656,92 @@
       '</section>';
   }
 
+  /* ---------------------------------------------------------------- 결제 수단별 보기 */
+  /* 고정지출 항목을 결제 수단(item.method)으로 묶습니다.
+     순서: 등록된 카드 → 등록된 통장 → 현금 → 직접 입력한 결제수단 → 결제수단 미지정 */
+  function fixedMethodBuckets(groups) {
+    var map = {}, order = [];
+    groups.forEach(function (g) {
+      g.items.forEach(function (it) {
+        var key = String(it.method == null ? '' : it.method).trim();
+        if (!map[key]) { map[key] = { key: key, items: [] }; order.push(key); }
+        map[key].items.push({ g: g, it: it });
+      });
+    });
+    var accs = accountList().filter(function (a) { return a && a.name; });
+    var cards = accs.filter(function (a) { return C.normalizeAccountKind(a.kind) === 'card'; });
+    var banks = accs.filter(function (a) { return C.normalizeAccountKind(a.kind) !== 'card'; });
+    var rank = [];
+    cards.concat(banks).forEach(function (a) {
+      if (map[a.name] && rank.indexOf(a.name) < 0) rank.push(a.name);
+    });
+    if (map['현금']) rank.push('현금');
+    var rest = order.filter(function (k) {
+      return k && k !== '현금' && rank.indexOf(k) < 0;
+    }).sort(function (a, b) { return a.localeCompare(b, 'ko'); });
+    rank = rank.concat(rest);
+    if (map['']) rank.push('');
+    return rank.map(function (k) { return map[k]; });
+  }
+
+  /* 결제 수단 이름 — 예비비 탭 계좌와 같은 이름이면 [카드]·[통장]을 붙입니다 */
+  function fixedMethodLabel(key) {
+    if (!key) return '결제수단 미지정';
+    var acc = null;
+    accountList().forEach(function (a) { if (!acc && a && a.name === key) acc = a; });
+    if (acc) return (C.normalizeAccountKind(acc.kind) === 'card' ? '[카드] ' : '[통장] ') + key;
+    return key;
+  }
+
+  function fixedMethodTotals(bucket) {
+    var expected = 0, actual = 0;
+    bucket.items.forEach(function (x) { expected += x.it.expected; actual += x.it.actual; });
+    return {
+      expected: expected, actual: actual, diff: expected - actual, count: bucket.items.length,
+      over: expected > 0 && actual > expected
+    };
+  }
+
+  /* 예상 대비 차이 배지 — 초과(빨강) / 일치 / 절감(민트) */
+  function fixedDiffBadge(expected, actual) {
+    if (!expected && !actual) return '<span class="muted tiny">입력 전</span>';
+    if (expected > 0 && actual > expected) {
+      return '<span class="mh-badge over">▲ ' + C.won(actual - expected) + '원 초과</span>';
+    }
+    if (expected === actual) return '<span class="mh-badge same">예상 일치</span>';
+    return '<span class="mh-badge under">-' + C.won(expected - actual) + '원</span>';
+  }
+
+  function fixedMethodMeta(t) {
+    return t.count + '건 · 예상 ' + C.won(t.expected) + '원 · 실지출 ' + C.won(t.actual) + '원';
+  }
+
+  function methodCard(bucket, idx) {
+    var t = fixedMethodTotals(bucket);
+    var rows = bucket.items.map(function (x) { return fixedItemRow(x.g, x.it, { groupBadge: true }); }).join('');
+    return '<section class="group-card method-card">' +
+      '<header class="method-head">' +
+      '<div class="mh-top"><span class="gname">' + esc(fixedMethodLabel(bucket.key)) + '</span>' +
+      '<span class="gsum" id="mh-' + idx + '">' + fixedDiffBadge(t.expected, t.actual) + '</span></div>' +
+      '<div class="mh-meta" id="mm-' + idx + '">' + fixedMethodMeta(t) + '</div>' +
+      '</header>' +
+      '<div class="group-items">' +
+      '<div class="gi-row gi-head"><span>항목 (그룹 · 일자)</span><span>예상</span><span>실지출</span><span></span></div>' +
+      rows +
+      '</div></section>';
+  }
+
+  /* 결제 수단별 보기 아래쪽 안내 — 두 보기의 차이를 짧게 적어 둡니다 */
+  function fixedMethodGuide() {
+    return '<section class="card method-guide">' +
+      '<div class="card-head"><h2>두 가지 보기 방식 안내</h2></div>' +
+      '<ol class="method-guide-list">' +
+      '<li><b>지출 그룹별</b> — 기준처럼 주거·통신·보험 등 그룹별로 확인합니다.</li>' +
+      '<li><b>결제 수단별</b> — 등록된 카드·통장, 현금별로 묶어서 카드값/통장값 고정지출의 예상·실지출 합계를 한눈에 확인합니다.</li>' +
+      '<li>두 보기 모두에서 예상·실지출 금액을 바로 수정할 수 있고, 항목 수정(✎)에서 결제 수단·지출 일자를 바꿀 수 있습니다.</li>' +
+      '</ol></section>';
+  }
+
   function fixedSummaryHTML(ft) {
     var ratio = ft.ratio;
     var over = ft.expected > 0 && ft.actual > ft.expected;
@@ -679,6 +771,12 @@
   function viewFixed() {
     var m = ensureMonth(ui.ym);
     var ft = C.fixedTotals(m);
+    var methodView = ui.fixedView === 'method';
+    var buckets = fixedMethodBuckets(ft.groups);
+    var note = methodView
+      ? ('결제 수단 ' + buckets.length + '개 · 항목 ' + ft.itemCount + '개 · 예상 합계 ' + C.won(ft.expected) + '원')
+      : ('그룹 ' + ft.groups.length + '개 · 항목 ' + ft.itemCount + '개 · 초과 ' + ft.overCount + '개');
+    var emptyNote = '<div class="card empty-note">아직 고정지출 그룹이 없습니다. “지난달 고정지출 불러오기”로 지난달 구조를 가져오거나 그룹을 추가해 보세요.</div>';
     return '<section class="card">' +
       '<div class="card-head"><h2>' + C.parseYM(m.ym).month + '월 고정지출 (예상 vs 실지출)</h2>' +
       '<div class="filters">' +
@@ -688,10 +786,22 @@
       '</div></div>' +
       '<div class="tiny muted" style="margin-bottom:10px">실지출이 예상보다 크면 빨간색으로 표시됩니다. 예상이 비어 있는(0원) 항목은 초과 판정에서 빠집니다. 금액 칸에 <b>120000+45000</b>처럼 +로 이어 적으면 합산됩니다.</div>' +
       fixedSummaryHTML(ft) +
-      '<div class="card-sub">그룹 ' + ft.groups.length + '개 · 항목 ' + ft.itemCount + '개 · 초과 ' + ft.overCount + '개</div>' +
+      /* 보기 방식 전환 — 지출 그룹별 / 결제 수단별 */
+      '<div class="fixed-view-row">' +
+      '<div class="seg fixed-view-switch" role="group" aria-label="고정지출 보기 방식">' +
+      '<button type="button" data-action="fixed-view" data-value="group" aria-pressed="' + (!methodView) + '">지출 그룹별</button>' +
+      '<button type="button" data-action="fixed-view" data-value="method" aria-pressed="' + methodView + '">결제 수단별</button>' +
+      '</div>' +
+      '<span class="fixed-view-note" id="fixedViewNote">' + esc(note) + '</span>' +
+      '</div>' +
       '</section>' +
-      '<section class="groups-grid">' + ft.groups.map(groupCard).join('') + '</section>' +
-      (ft.groups.length ? '' : '<div class="card empty-note">아직 고정지출 그룹이 없습니다. “지난달 고정지출 불러오기”로 지난달 구조를 가져오거나 그룹을 추가해 보세요.</div>');
+      (methodView
+        ? (buckets.length
+          ? '<section class="groups-grid method-grid">' + buckets.map(methodCard).join('') + '</section>' + fixedMethodGuide()
+          : emptyNote)
+        : (ft.groups.length
+          ? '<section class="groups-grid">' + ft.groups.map(groupCard).join('') + '</section>'
+          : emptyNote));
   }
 
   /* ================================================================ 연간 통합 */
@@ -2308,7 +2418,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.6.11 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.6.12 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }
@@ -2932,6 +3042,12 @@
     var g = m.fixedGroups.filter(function (x) { return x.id === gid; })[0];
     if (!g) return;
     var it = iid ? g.items.filter(function (x) { return x.id === iid; })[0] : null;
+    /* 결제 수단 — 내역 입력과 같은 목록(카드/통장/현금/직접 입력)을 쓰고, 비용은 미지정으로 둡니다 */
+    var methodVal = it ? String(it.method == null ? '' : it.method).trim() : '';
+    var methodOpts = txMethodOptions();
+    var methodInList = methodOpts.some(function (x) { return x.value === methodVal; });
+    var pickMethod = methodInList ? methodVal : (methodVal ? TX_METHOD_CUSTOM : '');
+    var customMethod = methodInList ? '' : methodVal;
     var body = '<div class="form-grid">' +
       '<div class="field full"><label for="itemName">항목 이름</label><input id="itemName" type="text" value="' + esc(it ? it.name : '') + '" placeholder="예: 폰3+TV+인터넷"></div>' +
       '<div class="field"><label for="itemCat">카테고리</label><select id="itemCat">' +
@@ -2949,6 +3065,17 @@
         out += '<option value="last"' + (cur === 'last' ? ' selected' : '') + '>매월 말일</option>';
         return out;
       })() + '</select></div>' +
+      '<div class="field"><label for="itemMethodSelect">결제 수단</label>' +
+      '<select id="itemMethodSelect" data-action="item-method-select">' +
+      '<option value=""' + (pickMethod === '' ? ' selected' : '') + '>지정 안 함</option>' +
+      methodOpts.map(function (x) {
+        return '<option value="' + esc(x.value) + '"' + (x.value === pickMethod ? ' selected' : '') + '>' + esc(x.label) + '</option>';
+      }).join('') +
+      '<option value="' + TX_METHOD_CUSTOM + '"' + (pickMethod === TX_METHOD_CUSTOM ? ' selected' : '') + '>직접 입력...</option>' +
+      '</select>' +
+      '<input id="itemMethodCustom" class="tx-method-custom" type="text" data-action="item-method-custom" value="' + esc(customMethod) + '" placeholder="결제수단 직접 입력"' + (pickMethod === TX_METHOD_CUSTOM ? '' : ' hidden') + '>' +
+      (methodOpts.length > 1 ? '' : '<div class="tx-hint tiny">통장·카드는 예비비 탭에서 추가하면 여기 목록에 나와요.</div>') +
+      '</div>' +
       '<div class="field"><label for="itemExpected">예상지출</label><input id="itemExpected" type="text" inputmode="text" value="' + (it && it.expected ? C.won(it.expected) : '') + '" placeholder="0" title="120000+45000 처럼 +로 이어 적으면 합산됩니다"></div>' +
       '<div class="field"><label for="itemActual">실지출</label><input id="itemActual" type="text" inputmode="text" value="' + (it ? (it.actual ? C.won(it.actual) : '') : '') + '" placeholder="0" title="120000+45000 처럼 +로 이어 적으면 합산됩니다"></div>' +
       '<div class="field full"><label><input type="checkbox" id="itemSaving" ' + (it && it.kind === 'saving' ? 'checked' : '') + '> 저축 항목 (저축·도약계좌 KPI에 포함)</label></div>' +
@@ -3106,6 +3233,19 @@
           ' <b class="' + (over ? 'neg' : 'muted') + '">' + (over ? '▲' : '') + ' ' + C.won(g.actual - g.expected) + '</b></span>';
       }
     });
+    /* 결제 수단별 보기: 카드별 합계·차이 배지와 상단 요약 문구도 바로 반영합니다 */
+    var noteEl = document.getElementById('fixedViewNote');
+    if (noteEl && ui.fixedView === 'method') {
+      var buckets = fixedMethodBuckets(ft.groups);
+      noteEl.textContent = '결제 수단 ' + buckets.length + '개 · 항목 ' + ft.itemCount + '개 · 예상 합계 ' + C.won(ft.expected) + '원';
+      buckets.forEach(function (b, i) {
+        var t = fixedMethodTotals(b);
+        var mh = document.getElementById('mh-' + i);
+        var mm = document.getElementById('mm-' + i);
+        if (mh) mh.innerHTML = fixedDiffBadge(t.expected, t.actual);
+        if (mm) mm.textContent = fixedMethodMeta(t);
+      });
+    }
   }
 
   /* 영수증 사진 선택: 카메라·앨범 input 은 본문 밖(#filePickRoot)에 한 벌씩만 있어
@@ -3141,6 +3281,14 @@
       case 'year-next': ui.year += 1; render(); break;
       case 'goto-fixed': go('fixed'); break;
       case 'toggle-fixed': ui.filter.hideFixed = !ui.filter.hideFixed; render(); break;
+      /* 고정지출 보기 방식 — 지출 그룹별 / 결제 수단별 */
+      case 'fixed-view': {
+        var fv = el.getAttribute('data-value') === 'method' ? 'method' : 'group';
+        if (ui.fixedView === fv) break;
+        ui.fixedView = fv;
+        render();
+        break;
+      }
 
       case 'open-settings': openSettings(); break;
       case 'close-modal': closeModal(); break;
@@ -3385,10 +3533,21 @@
         var iid = el.getAttribute('data-iid');
         var name = document.getElementById('itemName').value.trim();
         if (!name) { toast('항목 이름을 입력해 주세요'); break; }
+        var mSel = document.getElementById('itemMethodSelect');
+        var methodVal = '';
+        if (mSel) {
+          if (mSel.value === TX_METHOD_CUSTOM) {
+            var mCustom = document.getElementById('itemMethodCustom');
+            methodVal = mCustom ? mCustom.value.trim() : '';
+          } else {
+            methodVal = String(mSel.value || '').trim();
+          }
+        }
         var data = {
           name: name,
           category: document.getElementById('itemCat').value,
           day: C.normalizeFixedDay(document.getElementById('itemDay').value),
+          method: methodVal,
           expected: C.sumExpr(document.getElementById('itemExpected').value),
           actual: C.sumExpr(document.getElementById('itemActual').value),
           kind: document.getElementById('itemSaving').checked ? 'saving' : 'fixed'
@@ -3633,6 +3792,13 @@
         break;
       }
       case 'tx-method-custom': updateInstPreview(); break;
+
+      /* 고정지출 항목 모달의 결제 수단 — ‘직접 입력...’을 고를 때만 입력칸을 보여 줍니다 */
+      case 'item-method-select': {
+        var itemCustom = document.getElementById('itemMethodCustom');
+        if (itemCustom) itemCustom.hidden = el.value !== TX_METHOD_CUSTOM;
+        break;
+      }
 
       /* 매달 나가는 고정지출 등록 */
       case 'tx-fixed-toggle': {

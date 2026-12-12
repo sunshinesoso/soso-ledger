@@ -1,5 +1,5 @@
 /*! 소소 가계부 서비스워커 — 정적 파일 캐시로 오프라인에서도 열립니다. */
-var CACHE_NAME = 'soso-ledger-v1.6.11';
+var CACHE_NAME = 'soso-ledger-v1.6.12';
 var PRECACHE = [
   './',
   './index.html',

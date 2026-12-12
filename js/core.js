@@ -513,6 +513,8 @@
           category: it.category || FIXED_CATEGORY,
           kind: it.kind === 'saving' ? 'saving' : 'fixed',
           day: normalizeFixedDay(it.day),
+          /* 결제 수단별 보기에서 묶는 기준 — 계좌 이름 그대로이거나 직접 입력한 문자열 */
+          method: String(it.method == null ? '' : it.method).trim(),
           /* 예상이 0(미정)이면 초과 판정하지 않음 */
           over: expected > 0 && actual > expected,
           diff: expected - actual

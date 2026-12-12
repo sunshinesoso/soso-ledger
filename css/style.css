@@ -676,6 +676,36 @@ table.tx-table tr:last-child td, table.plain tr:last-child td { border-bottom: 0
 }
 .group-foot .neg { color: var(--danger); }
 
+/* 고정지출 — 지출 그룹별 / 결제 수단별 보기 전환 */
+.fixed-view-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+.fixed-view-switch { flex: 0 0 auto; }
+.fixed-view-switch button { padding: 7px 14px; }
+.fixed-view-note { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* 결제 수단별 카드 — 제목·차이 배지와 건수·합계를 두 줄로 */
+.method-card header.method-head {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+}
+.method-head .mh-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.method-head .mh-top .gname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.method-head .mh-meta { font-size: 11px; color: var(--primary-ink); opacity: .85; font-variant-numeric: tabular-nums; }
+.mh-badge {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.mh-badge.same, .mh-badge.under { background: var(--primary-soft-2); color: var(--primary-ink); }
+.mh-badge.over { background: var(--danger-soft); color: var(--danger); }
+
+.method-guide-list { margin: 0; padding-left: 18px; font-size: 12px; line-height: 1.85; color: var(--text); }
+.method-guide-list li + li { margin-top: 4px; }
+
 /* ------------------------------------------------------------------ 캘린더 */
 .cal-head { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; margin-bottom: 6px; }
 .cal-head div {
@@ -1841,6 +1871,28 @@ body[data-theme="chiikawa"] .lock-key.fn { background: #fff5f7; color: #a9848d; 
   letter-spacing: -.2px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+/* 결제 수단별 보기 — 이름 아래로 지출 그룹·지출 일자 배지를 모아 보여 줍니다 */
+.gi-row .gi-name .gi-tags { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; min-width: 0; }
+.gi-row .gi-name.stacked { flex-direction: column; align-items: flex-start; gap: 3px; padding-bottom: 4px; }
+.gi-row .gi-name.stacked .gi-name-t { max-width: 100%; }
+.fixed-group-badge {
+  flex: 0 0 auto;
+  max-width: 130px;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: var(--surface-3);
+  color: var(--muted);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: -.2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 620px) {
+  .fixed-view-switch button { padding: 7px 10px; font-size: 12px; }
+  .fixed-view-note { font-size: 10.5px; }
 }
 @media (max-width: 620px) {
   .fixed-day-badge { font-size: 9px; padding: 1px 4px; }
