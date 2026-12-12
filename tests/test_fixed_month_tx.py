@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""소소 가계부 · 내역 입력(다른 달 날짜) → 고정지출 반영 테스트 (v1.6.16)
+"""소소 가계부 · 내역 입력(다른 달 날짜) → 고정지출 반영 테스트 (v1.6.17)
 
 실제 앱 화면(Playwright)으로 확인합니다.
   - 12월 화면에서 11월 날짜로 지출을 입력하며 ‘매달 나가는 고정지출에도 등록’을 체크하면
@@ -10,6 +10,9 @@
     그 달 총 지출은 그대로(1배) 유지됨
   - 고정지출 화면에서 11월 → 12월로 넘겨도 두 달 모두에 넷플릭스가 보임
   - 내역 입력의 ‘고정지출 그룹·새 그룹 이름’ 칸은 없고 카테고리 하나로만 이어짐
+  - (v1.6.17) 같은 이름·같은 카테고리에서 금액이 다른 여러 건(교육 · 교원 84,000·78,150·62,900)을
+    순서대로 고정지출로 옮기면 각각 별도 항목으로 들어가고, 12월에도 세 건이 모두 이어지며
+    총 지출이 정확히 합산됨. 고정지출 탭에서 같은 이름 항목도 id 기준으로 따로 수정·삭제됨
 
 클라우드는 끈 상태로 돌리므로 실제 Firestore 문서는 건드리지 않습니다.
 실행: python3 tests/test_fixed_month_tx.py
@@ -90,6 +93,41 @@ def seed_state():
         'accounts': [
             {'id': 'a1', 'kind': 'card', 'name': '신한카드', 'opening': 0, 'entries': []},
             {'id': 'a2', 'kind': 'card', 'name': '국민카드', 'opening': 0, 'entries': []},
+            {'id': 'a3', 'kind': 'bank', 'name': '생활비 통장', 'opening': 2000000, 'entries': []}
+        ]
+    }
+
+
+def dup_seed_state():
+    """v1.6.17 — 나영님 제보 상황: 11월 ‘교육’ 카테고리에 같은 이름(교원)의 지출이 금액만 다르게 여러 건.
+    11월에는 아직 고정지출이 없고, 12월에는 교원 84,000 슬롯(예상만, 실지출 0)이 이어져 있는 상태."""
+    def tx(tid, date, amount):
+        return {'id': tid, 'date': date, 'type': 'expense', 'category': '교육',
+                'memo': '교원', 'amount': amount, 'method': '롯데카드', 'source': 'manual'}
+
+    nov = month_obj('2026-11')
+    nov['txs'] = [tx('t1', '2026-11-03', 84000), tx('t2', '2026-11-05', 78150), tx('t3', '2026-11-10', 62900)]
+    dec = month_obj('2026-12')
+    dec['fixedGroups'] = [
+        {'id': 'g-edu', 'name': '교육', 'items': [
+            {'id': 'i-edu1', 'name': '교원', 'expected': 84000, 'actual': 0,
+             'category': '교육', 'kind': 'fixed', 'day': 3, 'method': '롯데카드'}
+        ]}
+    ]
+    return {
+        'version': 1,
+        'theme': 'mint',
+        'settings': {
+            'geminiKey': '', 'aiProvider': 'gemini', 'geminiModel': 'gemini-3.5-flash-lite',
+            'ollamaUrl': 'http://localhost:11434', 'ollamaModel': 'qwen2.5vl:7b',
+            'defaultMethod': '신한카드', 'defaultSalary': 0,
+            'cloud': {'enabled': False, 'config': None, 'ledgerId': 'soso-home',
+                      'docId': '', 'pinHash': '', 'includeKeys': False}
+        },
+        'months': {'2026-11': nov, '2026-12': dec},
+        'accounts': [
+            {'id': 'a1', 'kind': 'card', 'name': '신한카드', 'opening': 0, 'entries': []},
+            {'id': 'a2', 'kind': 'card', 'name': '국토카드', 'opening': 0, 'entries': []},
             {'id': 'a3', 'kind': 'bank', 'name': '생활비 통장', 'opening': 2000000, 'entries': []}
         ]
     }
@@ -342,6 +380,116 @@ def main():
         check('12월 기존 항목도 그대로', '폰3+TV+인터넷' in txt and '가족 실비보험' in txt)
         shots.append(shot(page, 'soso-fixed-month-dec.png', full=True))
         check('콘솔·페이지 오류 없음', not errors, errors[:3])
+        ctx.close()
+
+        # ---------------------------------------------------------- v1.6.17 같은 이름·다른 금액 여러 건
+        ctx, page, errors = new_page(browser, base, dup_seed_state())
+        page.click('[data-action="month-prev"]')
+        page.wait_for_timeout(450)
+        check('v1.6.17: 11월 화면으로 이동', '11월 수입·지출 내역' in body_text(page),
+              [l for l in body_text(page).split('\n') if '수입·지출 내역' in l][:2])
+        check('v1.6.17: 11월 교원 세 건이 일반 지출로 있음',
+              page.locator('#txBody tr:has-text("교원")').count() == 3,
+              page.locator('#txBody tr:has-text("교원")').count())
+
+        for amt in ['84,000', '78,150', '62,900']:
+            row = page.locator('#txBody tr:has-text("교원"):has-text("%s")' % amt).first
+            row.locator('[data-action="edit-tx"]').click()
+            page.wait_for_timeout(400)
+            page.check('#txFixed')
+            page.wait_for_timeout(250)
+            page.select_option('#txFixedDay', '3')
+            page.fill('#txFixedName', '교원')
+            page.click('#modalRoot [data-action="tx-save"]')
+            page.wait_for_timeout(650)
+            check('v1.6.17: 교원 %s 옮김 토스트' % amt, '옮겼어요' in toast_text(page), toast_text(page))
+
+        nov_edu = [it for _, it in group_of(page, '2026-11', '교원')]
+        dec_edu = [it for _, it in group_of(page, '2026-12', '교원')]
+        nov_groups = sorted({g for g, _ in group_of(page, '2026-11', '교원')})
+        check('v1.6.17: 11월 고정지출 교육 그룹에 교원 세 건',
+              len(nov_edu) == 3 and nov_groups == ['교육'], [nov_groups, nov_edu])
+        check('v1.6.17: 11월 세 건의 실지출 = 84,000·78,150·62,900',
+              sorted(int(x['actual']) for x in nov_edu) == [62900, 78150, 84000], nov_edu)
+        check('v1.6.17: 11월 세 건은 서로 다른 항목 id',
+              len({x['id'] for x in nov_edu}) == 3, [x['id'] for x in nov_edu])
+        check('v1.6.17: 11월 일반 내역(m.txs)에는 교원이 남지 않음',
+              not [t for t in (month(page, '2026-11').get('txs') or []) if t.get('memo') == '교원'],
+              month(page, '2026-11').get('txs'))
+        check('v1.6.17: 12월에도 교원 세 건이 이어짐', len(dec_edu) == 3, dec_edu)
+        check('v1.6.17: 12월 세 건의 예상 = 84,000·78,150·62,900',
+              sorted(int(x['expected']) for x in dec_edu) == [62900, 78150, 84000], dec_edu)
+        check('v1.6.17: 12월 세 건의 실지출은 모두 비어 있음',
+              all(int(x['actual']) == 0 for x in dec_edu), dec_edu)
+        check('v1.6.17: 12월 기존 84,000 슬롯을 다시 만들지 않음',
+              len([x for x in dec_edu if int(x['expected']) == 84000]) == 1, dec_edu)
+        check('v1.6.17: 11월 총 지출 225,050 (고정만)', total_expense(month(page, '2026-11')) == 225050,
+              total_expense(month(page, '2026-11')))
+
+        page.click('[data-action="toggle-fixed"]')
+        page.wait_for_timeout(350)
+        check('v1.6.17: 11월 표에 교원 세 줄', page.locator('#txBody tr:has-text("교원")').count() == 3,
+              page.locator('#txBody tr:has-text("교원")').count())
+        check('v1.6.17: 세 줄 모두 고정지출 배지', page.locator('#txBody tr .badge-fixed').count() == 3,
+              page.locator('#txBody tr .badge-fixed').count())
+        row_cats = page.evaluate(
+            "Array.from(document.querySelectorAll('#txBody tr')).map(function(r){"
+            "var c = r.querySelector('.chip'); return c ? c.textContent.trim() : '';})")
+        check('v1.6.17: 세 줄 모두 카테고리 열 = 교육', row_cats == ['교육', '교육', '교육'], row_cats)
+        body = page.locator('#txBody').inner_text()
+        check('v1.6.17: 표에 세 금액이 모두 보임',
+              all(a in body for a in ['84,000', '78,150', '62,900']), body)
+        kpi = kpi_expense(page)
+        check('v1.6.17: 화면 11월 총 지출 225,050원 · 고정 225,050 + 변동 0',
+              bool(kpi) and '225,050' in kpi[0] and '변동 0' in kpi[1], kpi)
+        shots.append(shot(page, 'soso-fixed-dupname-month.png'))
+
+        # ------------------------------------------------ 고정지출 탭 — 같은 이름 여러 항목을 id 로 따로 수정·삭제
+        page.click('.tab[data-tab="fixed"]')
+        page.wait_for_timeout(450)
+        check('v1.6.17: 고정지출 화면은 11월', '11월 고정지출' in body_text(page),
+              [l for l in body_text(page).split('\n') if '고정지출 (예상' in l][:2])
+        edu_card = page.locator('.category-card', has_text='교육').first
+        check('v1.6.17: 교육 카드에 교원 세 줄', edu_card.locator('.gi-row', has_text='교원').count() == 3,
+              edu_card.inner_text())
+        check('v1.6.17: 세 줄 금액 칸 = 84,000·78,150·62,900',
+              edu_card.locator('[data-action="fixed-actual"]').evaluate_all(
+                  "els => els.map(function(e){return e.value;})") == ['84,000', '78,150', '62,900'],
+              edu_card.locator('[data-action="fixed-actual"]').evaluate_all(
+                  "els => els.map(function(e){return e.value;})"))
+        check('v1.6.17: 교육 카드 예상·실 225,050', '예상 225,050' in body_text(page),
+              [l for l in body_text(page).split('\n') if '225,050' in l][:3])
+        shots.append(shot(page, 'soso-fixed-dupname-list.png', full=True))
+
+        before = {it['id']: int(it['actual']) for _, it in group_of(page, '2026-11', '교원')}
+        second_inp = edu_card.locator('.gi-row', has_text='교원').nth(1).locator('[data-action="fixed-actual"]')
+        second_inp.fill('78000')
+        second_inp.press('Enter')
+        page.wait_for_timeout(450)
+        after = {it['id']: int(it['actual']) for _, it in group_of(page, '2026-11', '교원')}
+        check('v1.6.17: 두 번째 줄만 78,000 으로 바뀌고 나머지는 그대로',
+              after == {k: (78000 if v == 78150 else v) for k, v in before.items()}, [before, after])
+        check('v1.6.17: 고친 뒤에도 세 건 그대로', len(after) == 3, after)
+        del_id = [it['id'] for _, it in group_of(page, '2026-11', '교원') if int(it['actual']) == 62900][0]
+        edu_card.locator('.gi-row', has_text='교원').nth(2).locator('.gi-del').click()
+        page.wait_for_timeout(450)
+        left = [it['id'] for _, it in group_of(page, '2026-11', '교원')]
+        check('v1.6.17: 세 번째 줄만 삭제되고 두 건이 남음',
+              len(left) == 2 and del_id not in left, [del_id, left])
+        check('v1.6.17: 12월은 그대로 세 건', len(group_of(page, '2026-12', '교원')) == 3,
+              group_of(page, '2026-12', '교원'))
+        check('v1.6.17: 삭제 뒤 교육 카드 예상 162,150', '예상 162,150' in body_text(page),
+              [l for l in body_text(page).split('\n') if '162,150' in l][:3])
+
+        page.click('[data-action="month-next"]')
+        page.wait_for_timeout(450)
+        check('v1.6.17: 12월 고정지출 화면에 교원 세 줄',
+              page.locator('.category-card', has_text='교육').first.locator('.gi-row', has_text='교원').count() == 3,
+              body_text(page))
+        check('v1.6.17: 12월 교원 예상 합계 225,050', '예상 225,050' in body_text(page),
+              [l for l in body_text(page).split('\n') if '225,050' in l][:3])
+        shots.append(shot(page, 'soso-fixed-dupname-dec.png', full=True))
+        check('v1.6.17: 콘솔·페이지 오류 없음', not errors, errors[:3])
         ctx.close()
 
         # ---------------------------------------------------------- 폰 390px

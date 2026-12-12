@@ -542,14 +542,59 @@
       !!decGroup && decGroup.items[0].expected === 17000 && decGroup.items[0].actual === 0, decGroup && decGroup.items);
     eq('12월의 기존 그룹은 그대로', novMap['2026-12'].fixedGroups[0].items.length, 1);
 
+    /* v1.6.17 — 같은 이름·같은 금액으로 다시 등록하면 중복을 만들지 않습니다 */
     var reg2 = C.registerFixedFromTx(regMap, {
-      ym: '2026-12', groupName: '구독·통신', name: '넷플릭스', amount: 17500, day: 'last', method: '신한카드', category: '통신'
+      ym: '2026-12', groupName: '구독·통신', name: '넷플릭스', amount: 17000, day: 'last', method: '신한카드', category: '통신'
     });
-    var reg2Item = regMap['2026-12'].fixedGroups[0].items[0];
-    ok('고정지출 등록: 같은 이름은 중복으로 만들지 않음', regMap['2026-12'].fixedGroups[0].items.length === 1 && !reg2.created, reg2Item);
-    eq('고정지출 등록: 손으로 적은 실지출은 덮지 않음', reg2Item.actual, 17000);
-    eq('고정지출 등록: 지출 일자는 고른 값으로 바뀜', reg2Item.day, 'last');
-    eq('고정지출 등록: 예상(예산)은 그대로', reg2Item.expected, 17000);
+    var reg2Items = regMap['2026-12'].fixedGroups[0].items;
+    eq('고정지출 등록: 같은 이름·같은 금액은 중복으로 만들지 않음', [reg2Items.length, reg2.created], [1, false]);
+    eq('고정지출 등록: 손으로 적은 실지출은 덮지 않음', reg2Items[0].actual, 17000);
+    eq('고정지출 등록: 지출 일자는 고른 값으로 바뀜', reg2Items[0].day, 'last');
+    eq('고정지출 등록: 예상(예산)은 그대로', reg2Items[0].expected, 17000);
+
+    /* v1.6.17 — 같은 이름(교육 · 교원)이라도 금액이 다른 여러 건을 각각 따로 등록
+       (예전에는 이름만 보고 첫 항목의 금액을 덮어써 84,000 다음 건들이 모두 사라졌습니다) */
+    var dupMap = {
+      '2026-11': C.normalizeMonth('2026-11', { ym: '2026-11' }),
+      '2026-12': C.normalizeMonth('2026-12', { ym: '2026-12', fixedGroups: [
+        { name: '교육', items: [{ name: '교원', expected: 84000, actual: 0, day: 3 }] }
+      ] })
+    };
+    [84000, 78150, 62900].forEach(function (amt) {
+      C.registerFixedFromTx(dupMap, {
+        ym: '2026-11', groupName: '교육', name: '교원', amount: amt, day: 3, method: '롯데카드', category: '교육', forceActual: true
+      });
+    });
+    var dupNov = dupMap['2026-11'].fixedGroups[0].items;
+    eq('같은 이름·다른 금액: 11월에 세 건이 각각 따로',
+      dupNov.map(function (x) { return x.actual; }).sort(function (a, b) { return a - b; }), [62900, 78150, 84000]);
+    eq('같은 이름·다른 금액: 11월 항목 id 가 모두 다름',
+      dupNov.map(function (x) { return x.id; }).filter(function (v, i, a) { return a.indexOf(v) === i; }).length, 3);
+    eq('같은 이름·다른 금액: 11월 총 지출 합계(225,050)', C.monthSummary(dupMap['2026-11']).totalExpense, 225050);
+    var dupDec = dupMap['2026-12'].fixedGroups[0].items;
+    eq('같은 이름·다른 금액: 12월에도 세 건이 이어짐', dupDec.length, 3);
+    eq('같은 이름·다른 금액: 12월 예상 합계(225,050)',
+      dupDec.reduce(function (a, x) { return a + x.expected; }, 0), 225050);
+    eq('같은 이름·다른 금액: 12월 실지출은 모두 비어 있음',
+      dupDec.map(function (x) { return x.actual; }), [0, 0, 0]);
+    eq('같은 이름·다른 금액: 12월 기존 84,000 슬롯을 다시 만들지 않음',
+      dupDec.filter(function (x) { return x.expected === 84000; }).length, 1);
+
+    /* 같은 내역을 다시 저장(중복 클릭)해도 늘지 않음 */
+    C.registerFixedFromTx(dupMap, {
+      ym: '2026-11', groupName: '교육', name: '교원', amount: 78150, day: 3, method: '롯데카드', category: '교육', forceActual: true
+    });
+    eq('같은 이름·다른 금액: 같은 금액을 다시 저장해도 늘지 않음',
+      [dupMap['2026-11'].fixedGroups[0].items.length, dupMap['2026-12'].fixedGroups[0].items.length], [3, 3]);
+
+    /* 앞 달에서 넘어온 미납 슬롯(실지출 비어 있음)은 예상이 달라도 그 항목을 채웁니다 */
+    var slotMap = { '2026-11': C.normalizeMonth('2026-11', { ym: '2026-11', fixedGroups: [
+      { name: '교육', items: [{ name: '교원', expected: 84000, actual: 0, day: 3 }] }
+    ] }) };
+    C.registerFixedFromTx(slotMap, { ym: '2026-11', groupName: '교육', name: '교원', amount: 78150, day: 5, category: '교육' });
+    var slotItems = slotMap['2026-11'].fixedGroups[0].items;
+    eq('v1.6.17 미납 슬롯은 새로 만들지 않고 그 항목의 실지출만 채움',
+      [slotItems.length, slotItems[0].expected, slotItems[0].actual, slotItems[0].day], [1, 84000, 78150, 5]);
 
     var fillMap = { '2026-12': C.normalizeMonth('2026-12', { ym: '2026-12', fixedGroups: [
       { name: '구독·통신', items: [{ name: '넷플릭스', expected: 0, actual: 0, day: 0 }] }
