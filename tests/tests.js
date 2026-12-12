@@ -219,6 +219,98 @@
     eq('자산 추이: 12월 값', series[11].netWorth, 6870000);
     eq('자산 추이: 데이터 없는 달 표시', series[0].has, false);
 
+    /* ---------------------------------------------------- 이체·계좌 구분 (v1.6.7) */
+    var tState = C.normalizeState({
+      months: {
+        '2026-12': {
+          ym: '2026-12', salary: 5000000,
+          fixedGroups: [{ name: '국민카드', items: [{ name: '폰3+TV', expected: 273000, actual: 273000, category: '통신', day: 4 }] }],
+          txs: [
+            { id: 'i1', date: '2026-12-01', type: 'income', category: '급여', amount: 5000000 },
+            { id: 'e1', date: '2026-12-02', type: 'expense', category: '식비', amount: 54000, method: '국민카드' },
+            { id: 's1', date: '2026-12-02', type: 'expense', category: '저축', amount: 100000 },
+            { id: 't1', date: '2026-12-12', type: 'transfer', from: 'acc-living', to: 'acc-card', amount: 350000, memo: '12월 카드값' }
+          ]
+        }
+      },
+      accounts: [
+        { id: 'acc-living', name: '생활비 통장', opening: 1250000, entries: [] },
+        { id: 'acc-card', name: '카드값 통장', kind: 'card', opening: 420000, entries: [] }
+      ]
+    });
+    var tMonth = tState.months['2026-12'];
+    var tSum = C.monthSummary(tMonth);
+    eq('이체: 구분·from·to 보존', [tMonth.txs[3].type, tMonth.txs[3].from, tMonth.txs[3].to],
+      ['transfer', 'acc-living', 'acc-card']);
+    eq('이체: 지출 내역에는 from/to 없음', [tMonth.txs[1].from, tMonth.txs[1].to], [undefined, undefined]);
+    eq('이체: 월 변동지출 합계에서 제외', tSum.variableExpense, 154000);
+    eq('이체: 월 수입 합계에서 제외', tSum.totalIncome, 5000000);
+    eq('이체: 이체 합계는 따로', tSum.transferTotal, 350000);
+    eq('이체: 월 총지출 = 고정 + 지출', tSum.totalExpense, 273000 + 154000);
+    eq('이체: 카테고리 분류에 없음', C.categoryBreakdown(tMonth).map(function (c) { return c.category; }).indexOf('이체'), -1);
+    eq('이체: 저축 합계에서 제외', tSum.saving, 100000);
+    eq('이체: 계좌 구분(기본 통장 / 카드)', [tState.accounts[0].kind, tState.accounts[1].kind], ['bank', 'card']);
+
+    var tDays = C.calendarMonth(tMonth, { today: '2026-12-31' });
+    eq('이체: 캘린더 그날 변동지출 0·이체 따로', [tDays[11].variable, tDays[11].transfer], [0, 350000]);
+    eq('이체만 있는 날은 무지출 Day', tDays[11].noSpend, true);
+
+    eq('이체: 보내는 곳 잔액 -', C.accountBalance(tState.accounts[0], { months: tState.months }), 900000);
+    eq('이체: 받는 곳 잔액 +', C.accountBalance(tState.accounts[1], { months: tState.months }), 770000);
+    eq('이체: 계좌별 방향', [C.accountTransfers(tState.months, 'acc-living').map(function (t) { return [t.dir, t.amount]; }),
+      C.accountTransfers(tState.months, 'acc-card').map(function (t) { return [t.dir, t.amount]; })],
+      [[['out', 350000]], [['in', 350000]]]);
+    eq('이체: transferNet 부호', [C.transferNet(tState.months, 'acc-living'), C.transferNet(tState.months, 'acc-card')], [-350000, 350000]);
+    eq('이체: 잔액 시계열 반영', C.accountSeries(tState.accounts[0], { months: tState.months })[1].balance, 900000);
+    eq('이체: 직접 기록과 합쳐짐', C.accountBalance(
+      { id: 'acc-living', opening: 1250000, entries: [{ date: '2026-12-03', memo: '장보기', amount: -120000 }] },
+      { months: tState.months }), 780000);
+
+    /* 이체 내역을 고치거나 지우면 잔액도 따라 움직입니다 */
+    var editedState = C.normalizeState({
+      months: {
+        '2026-12': {
+          ym: '2026-12',
+          txs: tMonth.txs.map(function (t) { return t.id === 't1' ? Object.assign({}, t, { amount: 300000 }) : t; })
+        }
+      },
+      accounts: tState.accounts
+    });
+    eq('이체 수정: 금액을 바꾸면 두 잔액이 함께 바뀜',
+      [C.accountBalance(editedState.accounts[0], { months: editedState.months }),
+        C.accountBalance(editedState.accounts[1], { months: editedState.months })], [950000, 720000]);
+    var deletedState = C.normalizeState({
+      months: { '2026-12': { ym: '2026-12', txs: tMonth.txs.filter(function (t) { return t.id !== 't1'; }) } },
+      accounts: tState.accounts
+    });
+    eq('이체 삭제: 잔액이 원래대로 돌아감',
+      [C.transferNet(deletedState.months, 'acc-living'), C.transferNet(deletedState.months, 'acc-card')], [0, 0]);
+
+    /* 카드 계좌 — 결제수단·고정지출 그룹이 카드 이름과 같은 것을 모아 사용액을 냅니다 */
+    var cardState = C.normalizeState({
+      months: tState.months,
+      accounts: [{ id: 'c1', name: '국민카드', kind: 'card', opening: 0, entries: [] }]
+    });
+    eq('카드 사용액: 지출 + 고정지출', C.cardUsage(cardState.months['2026-12'], '국민카드'), 54000 + 273000);
+    eq('카드 사용액: 이름 공백 무시', C.cardUsage(cardState.months['2026-12'], '국민 카드'), 327000);
+    eq('카드 사용액: 통장 이름은 카드로 안 잡힘', C.cardUsage(tMonth, '나영국민'), 0);
+    eq('카드 계좌 잔액 = -이번 달 사용액',
+      C.accountBalance(cardState.accounts[0], { months: cardState.months, cardUsage: 327000 }), -327000);
+    eq('카드로 이체 받으면 결제 예정이 줄어듦', C.accountBalance(cardState.accounts[0], {
+      months: { '2026-12': { ym: '2026-12', txs: [
+        { id: 'p1', date: '2026-12-20', type: 'transfer', from: 'acc-living', to: 'c1', amount: 327000 }
+      ] } },
+      cardUsage: 327000
+    }), 0);
+    eq('통장 합계는 카드 계좌를 빼고 셈', C.accountsTotal(
+      [{ id: 'b1', opening: 500000, entries: [] }, { id: 'c1', kind: 'card', opening: 0, entries: [] }],
+      { months: {} }), 500000);
+
+    /* 이체가 섞여도 연간 집계는 지출·수입만 */
+    var tAnnual = C.annualSummary(2026, tState.months);
+    eq('이체: 연간 지출에서 제외', tAnnual.rows[11].expense, 273000 + 154000);
+    eq('이체: 연간 이체 합계', tAnnual.totals.transfer, 350000);
+
     /* ---------------------------------------------------- 지난달 고정지출 복사 */
     var prev = C.normalizeMonth('2026-11', {
       ym: '2026-11',
@@ -769,6 +861,22 @@
     eq('자동 병합: 추가한 카드 저장 순서가 달라도 같은 내용', CL.sameData(orderA, orderB), true);
     eq('클라우드: 추가한 카드 청구일도 올릴 문서에 들어감',
       CL.makeDoc(extraA, { now: 1, deviceId: 'A' }).state.settings.cardBillingDays['삼성카드'], 20);
+    /* 계좌 구분(kind)이 없던 시절(v1.6.6 이전)에 올린 클라우드 기록도 같은 내용으로 판단 */
+    var kindState = C.normalizeState({
+      months: st.months,
+      accounts: [{ id: 'a1', name: '생활비 통장', opening: 500000, entries: [] }]
+    });
+    var oldKindDoc = CL.makeDoc(kindState, { now: 5000, deviceId: 'PC' });
+    delete oldKindDoc.state.accounts[0].kind;
+    eq('자동 병합: 계좌 구분 없는 예전 클라우드 기록도 same',
+      CL.planMerge(kindState, oldKindDoc, { sample: C.sampleState() }).action, 'same');
+    var cardKindState = C.normalizeState({
+      months: st.months,
+      accounts: [{ id: 'a1', name: '생활비 통장', kind: 'card', opening: 500000, entries: [] }]
+    });
+    eq('자동 병합: 통장→카드로 바뀌면 same 아님', CL.sameData(kindState, cardKindState), false);
+    eq('클라우드: 계좌 구분도 올릴 문서에 들어감',
+      CL.makeDoc(cardKindState, { now: 1, deviceId: 'A' }).state.accounts[0].kind, 'card');
     /* 앱이 화면을 그리려고 빈 달만 자동 생성한 상태(localChangedAt은 그대로) — 클라우드 최신을 받아야 함 */
     var autoMonth = {}
     autoMonth[C.todayStr().slice(0, 7)] = C.emptyMonth(C.todayStr().slice(0, 7), 0);

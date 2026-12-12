@@ -221,7 +221,7 @@ def main():
         page.click('[data-action="open-settings"]')
         page.wait_for_timeout(300)
         check('1) 설정에 자동 백업 시각 표시', '자동 백업:' in body_text(page) and '클라우드 최신 기록을 받기 전' in body_text(page))
-        check('1) 설정 버전 1.6.6', '버전 1.6.6' in body_text(page))
+        check('1) 설정 버전 1.6.7', '버전 1.6.7' in body_text(page))
         page.evaluate("document.getElementById('autoBackupInfo').scrollIntoView({block:'center'})")
         page.wait_for_timeout(200)
         shots.append(shot(page, 'soso-sync-auto-settings-backup.png'))

@@ -474,7 +474,20 @@
       billDays[name] = billDay(extra[name]);
     });
     settings.cardBillingDays = billDays;
-    return JSON.stringify({ theme: s.theme, settings: settings, months: s.months || {}, accounts: s.accounts || [] });
+    /* 계좌 구분(kind)이 없던 시절(v1.6.6 이전)에 올린 클라우드 기록은 '통장'으로 보고 비교합니다 —
+       구분 칸을 추가했다는 이유로 다르다고 판단하지 않도록. */
+    var accounts = (Array.isArray(s.accounts) ? s.accounts : []).map(function (a) {
+      var o = a || {};
+      return {
+        id: o.id,
+        name: o.name,
+        kind: o.kind === 'card' ? 'card' : 'bank',
+        opening: o.opening,
+        color: o.color,
+        entries: o.entries || []
+      };
+    });
+    return JSON.stringify({ theme: s.theme, settings: settings, months: s.months || {}, accounts: accounts });
   }
 
   function sameData(a, b) { return comparable(a) === comparable(b); }

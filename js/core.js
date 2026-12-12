@@ -19,6 +19,12 @@
   var INCOME_CATEGORIES = ['급여', '부수입', '이자', '기타수입'];
   var FIXED_CATEGORY = '고정지출';
 
+  /* 내역 구분 — 지출·수입·이체. 이체는 월 지출/수입 합계에 넣지 않고 계좌 잔액에만 반영합니다. */
+  var TX_TYPES = ['expense', 'income', 'transfer'];
+  var TRANSFER_CATEGORY = '이체';
+  var ACCOUNT_KINDS = ['bank', 'card'];
+  var ACCOUNT_KIND_LABEL = { bank: '통장', card: '카드' };
+
   /* 영수증 AI(Gemini) 모델 — 2026년에 새로 만든 API 키는 구형 모델을 404로 막습니다. */
   var DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
   var RETIRED_GEMINI_MODELS = ['gemini-2.5-flash'];
@@ -340,17 +346,22 @@
 
   function normalizeTx(t, i) {
     var o = t || {};
-    var type = o.type === 'income' ? 'income' : 'expense';
+    var type = o.type === 'income' ? 'income' : (o.type === 'transfer' ? 'transfer' : 'expense');
     var tx = {
       id: o.id || 'tx-' + i,
       date: String(o.date || '').slice(0, 10),
       type: type,
-      category: o.category || (type === 'income' ? '기타수입' : '기타'),
+      category: o.category || (type === 'income' ? '기타수입' : (type === 'transfer' ? TRANSFER_CATEGORY : '기타')),
       memo: String(o.memo || ''),
       amount: Math.abs(num(o.amount)),
       method: o.method || '',
       source: o.source || 'manual'
     };
+    /* 이체 내역은 보내는 계좌(from)와 받는 계좌(to)를 남깁니다. 다른 구분에는 남기지 않습니다. */
+    if (type === 'transfer') {
+      tx.from = String(o.from || '');
+      tx.to = String(o.to || '');
+    }
     /* 할부로 나눠 담은 내역이면 회차 정보를 남깁니다(저장·동기화 뒤에도 유지).
        일반 내역에는 이 칸을 만들지 않아 저장 파일이 불필요하게 커지지 않습니다. */
     if (o.inst && num(o.inst.of) > 1) {
@@ -362,6 +373,15 @@
       };
     }
     return tx;
+  }
+
+  /* 계좌 구분 — 통장(bank) / 카드(card). 구분이 없던 예전 기록은 통장으로 봅니다. */
+  function normalizeAccountKind(kind) {
+    return kind === 'card' ? 'card' : 'bank';
+  }
+
+  function accountKindLabel(kind) {
+    return ACCOUNT_KIND_LABEL[normalizeAccountKind(kind)];
   }
 
   function normalizeAssets(a) {
@@ -414,6 +434,7 @@
       return {
         id: o.id || 'acc-' + i,
         name: String(o.name || '통장'),
+        kind: normalizeAccountKind(o.kind),
         opening: num(o.opening),
         color: o.color || '',
         entries: (Array.isArray(o.entries) ? o.entries : []).map(function (e, ei) {
@@ -494,7 +515,8 @@
       });
     });
     (m.txs || []).forEach(function (t) {
-      if (t.type !== 'income' && t.category === '저축') sum += num(t.amount);
+      /* 이체는 저축이 아니므로 합계에서 빠집니다 */
+      if (t.type === 'expense' && t.category === '저축') sum += num(t.amount);
     });
     return sum;
   }
@@ -507,7 +529,11 @@
       return s + (t.type === 'income' ? num(t.amount) : 0);
     }, 0);
     var variableExpense = txs.reduce(function (s, t) {
-      return s + (t.type === 'income' ? 0 : num(t.amount));
+      return s + (t.type === 'expense' ? num(t.amount) : 0);
+    }, 0);
+    /* 이체는 지출도 수입도 아니라 합계에서 빼고 따로 셉니다 */
+    var transfer = txs.reduce(function (s, t) {
+      return s + (t.type === 'transfer' ? num(t.amount) : 0);
     }, 0);
     var fixed = fixedTotals(m);
     var salary = num(m.salary) || totalIncome;
@@ -522,6 +548,7 @@
       fixedActual: fixed.actual,
       variableExpense: variableExpense,
       totalExpense: totalExpense,
+      transferTotal: transfer,
       saving: savingTotal(m),
       fixedRatio: salary > 0 ? (fixed.actual / salary) * 100 : 0,
       remaining: salary - fixed.actual,
@@ -546,7 +573,8 @@
       });
     });
     (m.txs || []).forEach(function (t) {
-      if (t.type === 'income') return;
+      /* 수입·이체는 지출 분류에 넣지 않습니다 */
+      if (t.type !== 'expense') return;
       add(t.category || '기타', num(t.amount));
     });
     var total = Object.keys(map).reduce(function (s, k) { return s + map[k]; }, 0);
@@ -581,8 +609,9 @@
       var d = Number(String(t.date || '').slice(8, 10));
       if (!d) return;
       var key = d;
-      if (!txByDay[key]) txByDay[key] = { income: 0, variable: 0, txs: [] };
+      if (!txByDay[key]) txByDay[key] = { income: 0, variable: 0, transfer: 0, txs: [] };
       if (t.type === 'income') txByDay[key].income += num(t.amount);
+      else if (t.type === 'transfer') txByDay[key].transfer += num(t.amount);
       else txByDay[key].variable += num(t.amount);
       txByDay[key].txs.push(t);
     });
@@ -590,7 +619,7 @@
     var days = [];
     for (var d = 1; d <= total; d++) {
       var date = dateStr(ym, d);
-      var bucket = txByDay[d] || { income: 0, variable: 0, txs: [] };
+      var bucket = txByDay[d] || { income: 0, variable: 0, transfer: 0, txs: [] };
       var fixed = fixedByDay[d] || 0;
       var expense = fixed + bucket.variable;
       var future = today ? date > today : false;
@@ -601,6 +630,7 @@
         income: bucket.income,
         fixed: fixed,
         variable: bucket.variable,
+        transfer: bucket.transfer,
         expense: expense,
         noSpend: expense === 0 && !future,
         future: future,
@@ -618,11 +648,11 @@
   function annualSummary(year, months) {
     var rows = [];
     var catMap = {};
-    var totals = { income: 0, expense: 0, fixed: 0, variable: 0, saving: 0, net: 0, fixedRatio: 0 };
+    var totals = { income: 0, expense: 0, fixed: 0, variable: 0, saving: 0, net: 0, transfer: 0, fixedRatio: 0 };
     for (var mo = 1; mo <= 12; mo++) {
       var key = ymKey(year, mo);
       var month = months && months[key];
-      var row = { ym: key, month: mo, income: 0, expense: 0, fixed: 0, variable: 0, saving: 0, net: 0 };
+      var row = { ym: key, month: mo, income: 0, expense: 0, fixed: 0, variable: 0, saving: 0, net: 0, transfer: 0 };
       if (month) {
         var s = monthSummary(month);
         row.income = s.totalIncome;
@@ -630,6 +660,7 @@
         row.fixed = s.fixedActual;
         row.variable = s.variableExpense;
         row.saving = s.saving;
+        row.transfer = s.transferTotal;
         row.net = s.totalIncome - s.totalExpense;
         categoryBreakdown(month).forEach(function (c) {
           catMap[c.category] = (catMap[c.category] || 0) + c.amount;
@@ -641,6 +672,7 @@
       totals.fixed += row.fixed;
       totals.variable += row.variable;
       totals.saving += row.saving;
+      totals.transfer += row.transfer;
       totals.net += row.net;
     }
     totals.fixedRatio = totals.income > 0 ? (totals.fixed / totals.income) * 100 : 0;
@@ -652,28 +684,103 @@
   }
 
   /* ---------------------------------------------------------------- 예비비·자산 */
-  function accountBalance(acc) {
-    var a = acc || {};
-    var opening = num(a.opening);
-    return (a.entries || []).reduce(function (s, e) { return s + num(e.amount); }, opening);
-  }
-
-  function accountsTotal(accounts) {
-    return (accounts || []).reduce(function (s, a) { return s + accountBalance(a); }, 0);
-  }
-
-  function accountSeries(acc) {
-    var a = acc || {};
-    var entries = (a.entries || []).slice().sort(function (x, y) {
-      return String(x.date).localeCompare(String(y.date));
+  /* 한 계좌에 들어오고 나간 이체를 모두 모읍니다.
+     보내는 곳(from)은 -, 받는 곳(to)은 + 로 잡습니다. */
+  function accountTransfers(months, accountId) {
+    var id = String(accountId || '');
+    var map = (months && typeof months === 'object') ? months : {};
+    var out = [];
+    if (!id) return out;
+    Object.keys(map).sort().forEach(function (key) {
+      var m = map[key] || {};
+      (m.txs || []).forEach(function (t) {
+        if (!t || t.type !== 'transfer') return;
+        var isIn = String(t.to) === id;
+        var isOut = String(t.from) === id;
+        if (!isIn && !isOut) return;
+        out.push({
+          id: t.id,
+          ym: key,
+          date: String(t.date || '').slice(0, 10),
+          memo: String(t.memo || ''),
+          amount: num(t.amount),
+          dir: isOut ? 'out' : 'in',
+          other: isIn ? String(t.from || '') : String(t.to || ''),
+          tx: t
+        });
+      });
     });
+    return out;
+  }
+
+  /* 이체로 인한 계좌 잔액 변화 합계 (받은 것 +, 보낸 것 -) */
+  function transferNet(months, accountId) {
+    return accountTransfers(months, accountId).reduce(function (s, t) {
+      return s + (t.dir === 'in' ? t.amount : -t.amount);
+    }, 0);
+  }
+
+  /* 계좌 잔액 = 기초 잔액 + 직접 기록한 입출금 + 이체(-/+)
+     opts.months 를 주면 그 달들에 담긴 이체 내역을 함께 셉니다.
+     opts.cardUsage 를 주면 카드 계좌의 이번 달 사용액을 빼서 '결제 예정' 금액으로 보여 줍니다. */
+  function accountBalance(acc, opts) {
+    var a = acc || {};
+    var o = opts || {};
+    var bal = num(a.opening);
+    bal += (a.entries || []).reduce(function (s, e) { return s + num(e.amount); }, 0);
+    if (o.months) bal += transferNet(o.months, a.id);
+    if (o.cardUsage) bal -= Math.abs(num(o.cardUsage));
+    return bal;
+  }
+
+  function accountsTotal(accounts, opts) {
+    return (accounts || []).reduce(function (s, a) { return s + accountBalance(a, opts); }, 0);
+  }
+
+  function accountSeries(acc, opts) {
+    var a = acc || {};
+    var o = opts || {};
+    var moves = (a.entries || []).map(function (e) {
+      return { date: String(e.date || '').slice(0, 10), amount: num(e.amount), memo: e.memo };
+    });
+    if (o.months) {
+      accountTransfers(o.months, a.id).forEach(function (t) {
+        moves.push({
+          date: t.date,
+          amount: t.dir === 'in' ? t.amount : -t.amount,
+          memo: '이체 ' + (t.dir === 'in' ? '받음' : '보냄') + (t.memo ? ' · ' + t.memo : '')
+        });
+      });
+    }
+    moves.sort(function (x, y) { return String(x.date).localeCompare(String(y.date)); });
     var bal = num(a.opening);
     var series = [{ date: '', balance: bal }];
-    entries.forEach(function (e) {
-      bal += num(e.amount);
-      series.push({ date: e.date, balance: bal, memo: e.memo });
+    moves.forEach(function (m) {
+      bal += num(m.amount);
+      series.push({ date: m.date, balance: bal, memo: m.memo });
     });
     return series;
+  }
+
+  /* 카드 계좌의 그 달 사용액 — 결제수단이 그 카드인 지출 내역 + 그 카드 이름으로 묶인 고정지출 실지출.
+     카드 이름은 공백을 없애 비교합니다('삼성 카드' = '삼성카드'). 고정지출 그룹은 이름이 정확히 같을 때만 셉니다
+     ('나영국민' 같은 통장 이름이 '국민카드'로 잘못 잡히지 않도록). */
+  function cardUsage(month, cardName, cardBillingDays) {
+    var name = normalizeCardName(cardName);
+    if (!name) return 0;
+    var m = month || {};
+    var sum = 0;
+    (m.txs || []).forEach(function (t) {
+      if (!t || t.type !== 'expense') return;
+      if (billingCardKey(t.method, cardBillingDays) === name) sum += num(t.amount);
+    });
+    (m.fixedGroups || []).forEach(function (g) {
+      if (!g || normalizeCardName(g.name) !== name) return;
+      (g.items || []).forEach(function (it) {
+        if (it && it.kind !== 'saving') sum += num(it.actual);
+      });
+    });
+    return sum;
   }
 
   function netWorth(assets) {
@@ -1281,6 +1388,10 @@
     EXPENSE_CATEGORIES: EXPENSE_CATEGORIES,
     INCOME_CATEGORIES: INCOME_CATEGORIES,
     FIXED_CATEGORY: FIXED_CATEGORY,
+    TX_TYPES: TX_TYPES, TRANSFER_CATEGORY: TRANSFER_CATEGORY,
+    ACCOUNT_KINDS: ACCOUNT_KINDS, ACCOUNT_KIND_LABEL: ACCOUNT_KIND_LABEL,
+    normalizeAccountKind: normalizeAccountKind, accountKindLabel: accountKindLabel,
+    accountTransfers: accountTransfers, transferNet: transferNet, cardUsage: cardUsage,
     INSTALLMENT_MONTHS: INSTALLMENT_MONTHS,
     INSTALLMENT_MIN: INSTALLMENT_MIN, INSTALLMENT_MAX: INSTALLMENT_MAX,
     instMonths: instMonths, instAmounts: instAmounts, instLabel: instLabel,

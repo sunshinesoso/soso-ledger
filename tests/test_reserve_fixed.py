@@ -193,7 +193,7 @@ def main():
         page.click('[data-action="add-account"]')
         page.wait_for_timeout(200)
         modal = page.locator('#modalRoot .modal').first
-        check('추가 모달 제목 “통장 추가”', '통장 추가' in modal.inner_text())
+        check('추가 모달 제목 “계좌 추가”', '계좌 추가' in modal.inner_text())
         check('추가 모달 버튼 “추가”', page.locator('#modalRoot [data-action="account-save"]').first.inner_text().strip() == '추가',
               page.locator('#modalRoot [data-action="account-save"]').first.inner_text())
         page.fill('#accName', '여행 통장')
@@ -210,7 +210,7 @@ def main():
         page.wait_for_timeout(250)
         modal = page.locator('#modalRoot .modal').first
         mtext = modal.inner_text()
-        check('수정 모달 제목 “통장 수정”', '통장 수정' in mtext and '통장 추가' not in mtext, mtext[:40])
+        check('수정 모달 제목 “계좌 수정”', '계좌 수정' in mtext and '계좌 추가' not in mtext, mtext[:40])
         check('수정 모달 버튼 “저장”',
               page.locator('#modalRoot [data-action="account-save"]').first.inner_text().strip() == '저장',
               page.locator('#modalRoot [data-action="account-save"]').first.inner_text())
@@ -223,7 +223,7 @@ def main():
         page.fill('#accName', '')
         page.click('#modalRoot [data-action="account-save"]')
         page.wait_for_timeout(250)
-        check('빈 이름 안내 토스트', '통장 이름을 입력해 주세요' in toast_text(page), toast_text(page))
+        check('빈 이름 안내 토스트', '계좌 이름을 입력해 주세요' in toast_text(page), toast_text(page))
         check('빈 이름이면 모달이 닫히지 않음', page.locator('#modalRoot .modal').count() == 1)
         check('빈 이름이면 통장 수 그대로', len(accounts(page)) == 2, len(accounts(page)))
 
@@ -232,7 +232,7 @@ def main():
         page.fill('#accOpening', '400000')
         page.click('#modalRoot [data-action="account-save"]')
         page.wait_for_timeout(300)
-        check('수정 안내 토스트', '통장을 수정했습니다' in toast_text(page), toast_text(page))
+        check('수정 안내 토스트', '계좌를 수정했습니다' in toast_text(page), toast_text(page))
         check('수정 모달 닫힘', page.locator('#modalRoot .modal').count() == 0)
         check('통장이 추가되지 않음(2개 유지)', len(accounts(page)) == 2, len(accounts(page)))
         accs = accounts(page)
@@ -333,7 +333,7 @@ def main():
         page.fill('#accName', '생활비')
         page.click('#modalRoot [data-action="account-save"]')
         page.wait_for_timeout(300)
-        check('모바일: 수정 저장', '통장을 수정했습니다' in toast_text(page), toast_text(page))
+        check('모바일: 수정 저장', '계좌를 수정했습니다' in toast_text(page), toast_text(page))
         shots.append(shot(page, 'soso-reserve-fixed-mobile-reserve.png', full=True))
         open_tab(page, 'fixed')
         check('모바일: 비우기 버튼 보임', page.locator('[data-action="clear-fixed-actual"]').first.is_visible())
