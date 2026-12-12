@@ -43,6 +43,8 @@
     { label: '아이들', category: '자녀', emoji: '🧸', memo: '아이들' },
     { label: '기타', category: '기타', emoji: '📦', memo: '' }
   ];
+  /* 예전 빠른 입력의 고정 결제수단 — v1.6.13부터 화면은 예비비 탭의 카드·통장 목록을 씁니다.
+     (저장된 기록·옛 화면과의 호환을 위해 목록 자체는 남겨 둡니다.) */
   var QUICK_METHODS = ['국민카드', '현대카드', '롯데카드', '신한카드', '현금/계좌'];
   var QUICK_AMOUNTS = [
     { value: 1000, label: '1천' },
@@ -1136,6 +1138,21 @@
     return hit || QUICK_CATEGORIES[0];
   }
 
+  /* 결제수단 이름 맞추기 — 예비비 탭에 등록한 카드·통장 이름(목록)과
+     영수증 AI가 읽은 값이나 직접 입력한 값을 비교합니다.
+     앞의 [카드]/[통장] 표시·공백·대소문자는 무시하고, 같은 이름일 때만 그 이름을 돌려줍니다.
+     (목록에 없으면 '' — 화면은 ‘직접 입력...’으로 열어 값을 그대로 살립니다.) */
+  function matchMethodName(value, names) {
+    var v = String(value == null ? '' : value).trim().replace(/^\[(카드|통장)\]\s*/, '');
+    if (!v) return '';
+    var list = (Array.isArray(names) ? names : []).map(function (n) { return String(n == null ? '' : n).trim(); });
+    var i;
+    for (i = 0; i < list.length; i++) if (list[i] && list[i] === v) return list[i];
+    var norm = function (s) { return s.replace(/\s+/g, '').toLowerCase(); };
+    for (i = 0; i < list.length; i++) if (list[i] && norm(list[i]) === norm(v)) return list[i];
+    return '';
+  }
+
   /* 금액·카테고리·결제수단만으로 오늘 지출 한 건을 만든다 (월별 가계부에 그대로 합쳐짐) */
   function addQuickExpense(month, opts) {
     var o = opts || {};
@@ -1612,7 +1629,7 @@
     billingCardKey: billingCardKey,
     billingDayFor: billingDayFor, instDates: instDates,
     QUICK_CATEGORIES: QUICK_CATEGORIES, QUICK_METHODS: QUICK_METHODS, QUICK_AMOUNTS: QUICK_AMOUNTS,
-    quickCategory: quickCategory, addQuickExpense: addQuickExpense,
+    quickCategory: quickCategory, matchMethodName: matchMethodName, addQuickExpense: addQuickExpense,
     num: num, sumExpr: sumExpr, round: round, won: won, wonUnit: wonUnit, pad2: pad2,
     ymKey: ymKey, parseYM: parseYM, isYM: isYM, daysInMonth: daysInMonth,
     addMonths: addMonths, dateStr: dateStr, weekdayOf: weekdayOf, todayStr: todayStr,

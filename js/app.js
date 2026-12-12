@@ -123,6 +123,8 @@
       localStorage.setItem(UI_KEY, JSON.stringify({
         tab: ui.tab, ym: ui.ym, year: ui.year, fixedView: ui.fixedView,
         quickMethod: ui.quick ? ui.quick.method : '',
+        quickMethodCustom: ui.quick ? (ui.quick.methodCustom || '') : '',
+        quickMethodCustomOn: ui.quick ? !!ui.quick.customOn : false,
         quickCategory: ui.quick ? ui.quick.category : ''
       }));
     } catch (e) { /* noop */ }
@@ -183,14 +185,41 @@
     } catch (e) { /* file:// 등에서는 주소만 바뀌지 않고 동작에는 지장 없음 */ }
   }
 
+  /* 빠른 입력의 결제수단 기본값 — 예비비 탭의 카드·통장 목록(txMethodOptions)과 맞춥니다.
+     · 지난번에 고른 값이 목록에 있으면 그 값
+     · 목록에 없는 이름이면 ‘직접 입력...’ 상태로 그 값을 살림
+     · 저장된 값이 없으면 설정의 기본 결제수단, 그것도 없으면 목록 첫 항목
+     · 직접 입력을 골라 둔 상태(글자 없이)도 그대로 기억합니다 */
+  function quickMethodDefault(savedUI) {
+    var s = savedUI || {};
+    var names = txMethodOptions().map(function (o) { return o.value; });
+    var saved = String(s.quickMethod || '').trim();
+    var savedCustom = String(s.quickMethodCustom || '').trim();
+    if (s.quickMethodCustomOn) {
+      var txt = savedCustom || saved;
+      return { method: txt, methodCustom: txt, customOn: true };
+    }
+    if (saved) {
+      var hit = C.matchMethodName(saved, names);
+      if (hit) return { method: hit, methodCustom: '', customOn: false };
+      return { method: saved, methodCustom: saved, customOn: true };
+    }
+    var def = String(state.settings.defaultMethod || '').trim();
+    if (def) {
+      var defHit = C.matchMethodName(def, names);
+      if (defHit) return { method: defHit, methodCustom: '', customOn: false };
+      return { method: def, methodCustom: def, customOn: true };
+    }
+    var first = names.length ? names[0] : '';
+    return { method: first, methodCustom: '', customOn: !first };
+  }
+
   function quickDefaults(savedUI) {
     var s = savedUI || {};
-    var method = C.QUICK_METHODS.indexOf(s.quickMethod) >= 0
-      ? s.quickMethod
-      : (C.QUICK_METHODS.indexOf(state.settings.defaultMethod) >= 0 ? state.settings.defaultMethod : C.QUICK_METHODS[0]);
+    var dm = quickMethodDefault(savedUI);
     var cat = C.QUICK_CATEGORIES.some(function (q) { return q.label === s.quickCategory; })
       ? s.quickCategory : C.QUICK_CATEGORIES[0].label;
-    return { amount: 0, memo: '', category: cat, method: method, inst: 1 };
+    return { amount: 0, memo: '', category: cat, method: dm.method, methodCustom: dm.methodCustom, customOn: dm.customOn, inst: 1 };
   }
 
   /* ================================================================ 사진 선택 상태
@@ -1082,7 +1111,30 @@
     box.innerHTML = hint;
   }
 
+  /* 예비비 탭 계좌를 추가·이름 변경·삭제한 뒤에도 빠른 입력의 결제수단 선택이 목록과 맞도록
+     화면을 그리기 전에 맞춥니다. 고른 이름이 목록에서 사라졌으면 ‘직접 입력...’으로 살립니다. */
+  function syncQuickMethod() {
+    var q = ui.quick;
+    if (!q) return;
+    var names = txMethodOptions().map(function (o) { return o.value; });
+    if (q.customOn) {
+      q.method = String(q.methodCustom || '').trim();
+      return;
+    }
+    var v = String(q.method || '').trim();
+    if (v) {
+      var hit = C.matchMethodName(v, names);
+      if (hit) { q.method = hit; return; }
+      q.customOn = true;
+      q.methodCustom = v;
+      return;
+    }
+    q.method = names.length ? names[0] : '';
+    q.customOn = !names.length;
+  }
+
   function quickHTML() {
+    syncQuickMethod();
     var q = ui.quick;
     var info = quickTodayInfo();
     var dow = '일월화수목금토'.charAt(new Date().getDay());
@@ -1094,10 +1146,13 @@
         '<span class="qc-emoji" aria-hidden="true">' + c.emoji + '</span>' + esc(c.label) + '</button>';
     }).join('');
 
-    var methodChips = C.QUICK_METHODS.map(function (m) {
-      var on = m === q.method;
-      return '<button type="button" class="quick-chip method' + (on ? ' on' : '') + '" data-action="quick-method" data-value="' + esc(m) + '" aria-pressed="' + on + '">' + esc(m) + '</button>';
-    }).join('');
+    /* 결제수단 칩 — 내역 직접 입력과 같은 목록(예비비 탭 카드·통장 → 현금 → 직접 입력...) */
+    var methodOpts = txMethodOptions();
+    var methodChips = methodOpts.map(function (m) {
+      var on = !q.customOn && m.value === q.method;
+      return '<button type="button" class="quick-chip method' + (on ? ' on' : '') + '" data-action="quick-method" data-value="' + esc(m.value) + '" aria-pressed="' + on + '">' + esc(m.label) + '</button>';
+    }).join('') +
+      '<button type="button" class="quick-chip method custom' + (q.customOn ? ' on' : '') + '" data-action="quick-method" data-value="' + TX_METHOD_CUSTOM + '" aria-pressed="' + !!q.customOn + '">직접 입력...</button>';
 
     var addChips = C.QUICK_AMOUNTS.map(function (a) {
       return '<button type="button" class="quick-add" data-action="quick-add" data-value="' + a.value + '">+' + esc(a.label) + '</button>';
@@ -1155,8 +1210,11 @@
       '</div>' +
 
       '<div class="quick-block">' +
-      '<div class="quick-label">결제수단</div>' +
+      '<div class="quick-label">결제수단 (내역 입력과 동일 목록)</div>' +
       '<div class="quick-chips" id="quickMethods">' + methodChips + '</div>' +
+      '<input id="quickMethodCustom" class="quick-method-custom" type="text" enterkeyhint="done"' +
+        ' autocomplete="off" data-action="quick-method-custom" value="' + esc(q.methodCustom || '') + '"' +
+        ' placeholder="예: 페이코, 쿠팡" aria-label="결제수단 직접 입력"' + (q.customOn ? '' : ' hidden') + '>' +
       '</div>' +
 
       '<div class="quick-block">' +
@@ -1916,8 +1974,33 @@
   function emptyReceipt() {
     return {
       img: '', mime: '', items: [], rows: [], total: '', date: C.todayStr(),
-      method: state.settings.defaultMethod || '', store: '', status: 'idle', error: '', notice: '', manual: false
+      method: state.settings.defaultMethod || '', methodCustom: '', customOn: false,
+      store: '', status: 'idle', error: '', notice: '', manual: false
     };
+  }
+
+  /* 영수증 모달의 결제수단 선택 상태 — 내역 직접 입력과 같은 목록(txMethodOptions)입니다.
+     · 목록에 같은 이름이 있으면 그 항목이 선택됩니다 (AI가 읽은 이름 포함)
+     · 목록에 없으면 ‘직접 입력...’이 선택되고 그 값이 입력칸에 남습니다
+     · 아무 값도 없으면 기본 결제수단, 그것도 없으면 목록 첫 항목 */
+  function receiptMethodState() {
+    var r = ui.receipt;
+    var opts = txMethodOptions();
+    var names = opts.map(function (o) { return o.value; });
+    var raw = String(r.method || '').trim();
+    if (r.customOn) {
+      return { opts: opts, pick: TX_METHOD_CUSTOM, custom: String(r.methodCustom || ''), showCustom: true };
+    }
+    var hit = C.matchMethodName(raw, names);
+    if (hit) return { opts: opts, pick: hit, custom: '', showCustom: false };
+    if (raw) {
+      r.customOn = true;
+      r.methodCustom = raw;
+      return { opts: opts, pick: TX_METHOD_CUSTOM, custom: raw, showCustom: true };
+    }
+    var first = names.length ? names[0] : '';
+    r.method = first;
+    return { opts: opts, pick: first || TX_METHOD_CUSTOM, custom: '', showCustom: !first };
   }
 
   function openReceiptModal() {
@@ -1949,11 +2032,24 @@
         '<div class="card-sub">현재 AI: ' + esc(aiLabel) + '</div>';
     }
 
+    var ms = receiptMethodState();
+    var methodField =
+      '<div class="field"><label for="receiptMethodSelect">결제수단 (내역 입력과 동일)</label>' +
+      '<select id="receiptMethodSelect" data-action="receipt-method-select">' +
+      ms.opts.map(function (o) {
+        return '<option value="' + esc(o.value) + '"' + (o.value === ms.pick ? ' selected' : '') + '>' + esc(o.label) + '</option>';
+      }).join('') +
+      '<option value="' + TX_METHOD_CUSTOM + '"' + (ms.pick === TX_METHOD_CUSTOM ? ' selected' : '') + '>직접 입력...</option>' +
+      '</select>' +
+      '<input id="receiptMethodCustom" class="tx-method-custom" type="text" data-action="receipt-method-custom"' +
+      ' value="' + esc(ms.custom) + '" placeholder="예: 페이코, 쿠팡"' + (ms.showCustom ? '' : ' hidden') + '>' +
+      '</div>';
+
     var head = '<div class="receipt-preview">' +
       (r.img ? '<img src="' + r.img + '" alt="영수증 미리보기">' : '') +
       '<div class="meta">' +
       '<div class="field"><label>날짜</label><input type="date" data-action="receipt-date" value="' + esc(r.date) + '"></div>' +
-      '<div class="field"><label>결제수단</label><input type="text" data-action="receipt-method" value="' + esc(r.method) + '" placeholder="국민카드"></div>' +
+      methodField +
       '<div class="field"><label>가게 이름 (선택)</label><input type="text" data-action="receipt-store" value="' + esc(r.store) + '" placeholder="하나로마트"></div>' +
       '</div></div>';
 
@@ -2049,7 +2145,11 @@
       ui.receipt.total = parsed.total || '';
       if (parsed.store) ui.receipt.store = parsed.store;
       if (parsed.date) ui.receipt.date = parsed.date;
-      if (parsed.method) ui.receipt.method = parsed.method;
+      if (parsed.method) {
+        ui.receipt.method = parsed.method;
+        ui.receipt.methodCustom = '';
+        ui.receipt.customOn = false;   /* 목록에 있으면 자동 선택, 없으면 직접 입력으로 열립니다 */
+      }
       ui.receipt.status = 'ready';
       renderReceiptModal();
       toast('품목 ' + parsed.items.length + '개를 ' + ui.receipt.rows.length + '줄로 나눴습니다');
@@ -2066,6 +2166,18 @@
     var r = ui.receipt;
     var rows = r.rows.filter(function (x) { return C.num(x.amount) > 0; });
     if (!rows.length) { toast('금액이 있는 줄이 없습니다'); return; }
+    /* 화면에 고른 결제수단(목록 값 또는 직접 입력 값)을 그대로 저장합니다.
+       방금 입력한 직접 입력 글자가 아직 상태에 닿지 않았어도 화면 값을 먼저 봅니다. */
+    var selMethod = document.getElementById('receiptMethodSelect');
+    if (selMethod) {
+      var customInput = document.getElementById('receiptMethodCustom');
+      var method = selMethod.value === TX_METHOD_CUSTOM
+        ? String((customInput && customInput.value) || '').trim()
+        : String(selMethod.value || '').trim();
+      r.method = method;
+      r.customOn = selMethod.value === TX_METHOD_CUSTOM;
+      r.methodCustom = r.customOn ? method : '';
+    }
     var month = ensureMonth(ui.ym);
     var next = C.addReceiptRows(month, {
       date: r.date, method: r.method, memo: r.store, rows: rows
@@ -2418,7 +2530,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.6.12 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.6.13 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }
@@ -3367,16 +3479,40 @@
         syncQuickAmount();
         break;
       }
-      case 'quick-cat':
-      case 'quick-method': {
-        var field = action === 'quick-cat' ? 'category' : 'method';
-        ui.quick[field] = el.getAttribute('data-value');
+      case 'quick-cat': {
+        ui.quick.category = el.getAttribute('data-value');
         Array.prototype.forEach.call(el.parentElement.children, function (b) {
           var on = b === el;
           b.setAttribute('aria-pressed', String(on));
           b.classList.toggle('on', on);
         });
-        if (field === 'method') refreshQuickInst();
+        saveUI();
+        break;
+      }
+      case 'quick-method': {
+        var mval = el.getAttribute('data-value');
+        if (mval === TX_METHOD_CUSTOM) {
+          /* 직접 입력 칩 — 기억해 둔 직접 입력 글자가 있으면 그대로 살립니다 */
+          ui.quick.customOn = true;
+          ui.quick.method = ui.quick.methodCustom || '';
+        } else {
+          ui.quick.customOn = false;
+          ui.quick.method = mval;
+        }
+        Array.prototype.forEach.call(el.parentElement.children, function (b) {
+          var on = b === el;
+          b.setAttribute('aria-pressed', String(on));
+          b.classList.toggle('on', on);
+        });
+        var quickCustom = document.getElementById('quickMethodCustom');
+        if (quickCustom) {
+          quickCustom.hidden = !ui.quick.customOn;
+          if (ui.quick.customOn) {
+            if (quickCustom.value !== (ui.quick.methodCustom || '')) quickCustom.value = ui.quick.methodCustom || '';
+            quickCustom.focus({ preventScroll: true });
+          }
+        }
+        refreshQuickInst();
         saveUI();
         break;
       }
@@ -3835,7 +3971,27 @@
 
       /* 영수증 모달 */
       case 'receipt-date': ui.receipt.date = el.value; break;
-      case 'receipt-method': ui.receipt.method = el.value; break;
+      /* 결제수단 목록 — ‘직접 입력...’을 고를 때만 입력칸을 보여 줍니다(내역 입력과 동일) */
+      case 'receipt-method-select': {
+        if (el.value === TX_METHOD_CUSTOM) {
+          ui.receipt.customOn = true;
+          ui.receipt.method = ui.receipt.methodCustom || '';
+        } else {
+          ui.receipt.customOn = false;
+          ui.receipt.method = el.value;
+        }
+        var receiptCustom = document.getElementById('receiptMethodCustom');
+        if (receiptCustom) {
+          receiptCustom.hidden = el.value !== TX_METHOD_CUSTOM;
+          if (!receiptCustom.hidden) receiptCustom.focus({ preventScroll: true });
+        }
+        break;
+      }
+      case 'receipt-method-custom':
+        ui.receipt.customOn = true;
+        ui.receipt.methodCustom = el.value;
+        ui.receipt.method = el.value;
+        break;
       case 'receipt-store': ui.receipt.store = el.value; break;
       case 'receipt-total': ui.receipt.total = C.num(el.value); el.value = ui.receipt.total ? C.won(ui.receipt.total) : ''; setTimeout(renderReceiptModal, 0); break;
       case 'row-cat': ui.receipt.rows[Number(el.getAttribute('data-idx'))].category = el.value; break;
@@ -3907,6 +4063,21 @@
       ui.quick.memo = el.value;
       return;
     }
+    /* 빠른 입력 — ‘직접 입력...’ 칸에 적는 값이 그대로 저장 결제수단이 됩니다 */
+    if (el.id === 'quickMethodCustom') {
+      ui.quick.customOn = true;
+      ui.quick.methodCustom = el.value;
+      ui.quick.method = el.value;
+      refreshQuickInst();
+      return;
+    }
+    /* 영수증 — 직접 입력한 결제수단 */
+    if (el.id === 'receiptMethodCustom') {
+      ui.receipt.customOn = true;
+      ui.receipt.methodCustom = el.value;
+      ui.receipt.method = el.value;
+      return;
+    }
     if (el.id === 'cloudLedger' || el.id === 'cloudPin') {
       refreshRulesPreview();
       return;
@@ -3935,6 +4106,8 @@
     if (prev && !prev.img) {
       next.date = prev.date || next.date;
       next.method = prev.method || next.method;
+      next.methodCustom = prev.methodCustom || next.methodCustom;
+      next.customOn = !!prev.customOn;
       next.store = prev.store || next.store;
     }
     ui.receipt = next;

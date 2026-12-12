@@ -1253,6 +1253,15 @@ body[data-theme="pink"] .quick-save { box-shadow: 0 10px 22px rgba(224, 100, 139
 }
 .quick-memo:focus { border-color: var(--primary); }
 
+/* 빠른 입력 — 결제수단 ‘직접 입력...’ 칸 (v1.6.13) */
+.quick-method-custom {
+  border: 1px solid var(--primary-soft-2); background: var(--surface);
+  border-radius: 10px; padding: 10px 12px; font-size: 13px; min-width: 0; outline: none;
+  width: 100%; color: var(--text);
+}
+.quick-method-custom:focus { border-color: var(--primary); background: #fff; box-shadow: 0 0 0 3px var(--primary-soft); }
+.quick-method-custom[hidden] { display: none; }
+
 .quick-save {
   border: 0; border-radius: 16px; padding: 15px; font-size: 17px; font-weight: 800;
   background: var(--primary); color: #fff;

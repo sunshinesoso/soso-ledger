@@ -534,6 +534,15 @@
       return C.EXPENSE_CATEGORIES.indexOf(q.category) >= 0;
     }), C.QUICK_CATEGORIES.map(function (q) { return q.category; }));
     eq('빠른 입력: 결제수단 5종', C.QUICK_METHODS, ['국민카드', '현대카드', '롯데카드', '신한카드', '현금/계좌']);
+    /* v1.6.13 — 영수증·빠른 입력 결제수단을 예비비 계좌 목록과 맞출 때 쓰는 이름 비교 */
+    var methodNames = ['신한카드', '국민카드', '생활비 통장', '현금'];
+    eq('결제수단 맞추기: 같은 이름', C.matchMethodName('신한카드', methodNames), '신한카드');
+    eq('결제수단 맞추기: 공백 무시', C.matchMethodName('생활비통장', methodNames), '생활비 통장');
+    eq('결제수단 맞추기: [카드]·[통장] 표시 무시', C.matchMethodName('[카드] 국민카드', methodNames), '국민카드');
+    eq('결제수단 맞추기: 현금', C.matchMethodName('현금', methodNames), '현금');
+    eq('결제수단 맞추기: 목록에 없으면 빈 값', C.matchMethodName('KB국민체크', methodNames), '');
+    eq('결제수단 맞추기: 빈 값', C.matchMethodName('', methodNames), '');
+    eq('결제수단 맞추기: 목록이 비어도 안전', C.matchMethodName('현금', []), '');
     eq('빠른 입력: 금액 칩 라벨 1천/5천/1만/5만',
       C.QUICK_AMOUNTS.map(function (a) { return a.label; }), ['1천', '5천', '1만', '5만']);
     eq('빠른 입력: 금액 칩 값', C.QUICK_AMOUNTS.map(function (a) { return a.value; }), [1000, 5000, 10000, 50000]);
