@@ -4,8 +4,8 @@
 계산 테스트(tests/run_tests.py)와 별개로, 화면이 그려지고 버튼이 실제로 동작하는지 봅니다.
   - 데스크톱(1440px)·모바일(390px) 두 화면
   - 카드 탭: 카드 추가 → 선결제 → 청구할인 → 할부 모아보기
-  - 통장 탭: 카드 출금 예정 · 통장 순서 바꾸기
-  - 이체 목록에 카드가 없는지, 설정의 카테고리 ◀ ▶ 순서 바꾸기
+  - 통장 탭: 카드 출금 예정 · 손잡이를 끌어 통장 순서 바꾸기
+  - 이체 목록에 카드가 없는지, 설정의 카테고리 칩을 끌어 순서 바꾸기(◀ ▶ 없음)
   - 콘솔 오류 0건
 
 실행:
@@ -136,8 +136,10 @@ def desktop(browser, base):
     check('통장 탭에 카드 출금 예정', '국민카드 출금 예정' in body and '출금 후 예상 잔액' in body, body[:800])
     check('통장 탭에 카드 계좌 없음', 'badge-kind card' not in page.inner_html('#view'), '카드 배지')
     names = page.eval_on_selector_all('.acc-grid .acc-name', 'els => els.map(e => e.textContent.trim())')
-    page.click('.acc-grid [data-action="move-account"][data-dir="1"]')
-    page.wait_for_timeout(300)
+    grip = page.locator('.acc-grid .acc-card').nth(1).locator('.acc-grip')
+    grip.scroll_into_view_if_needed()
+    grip.drag_to(page.locator('.acc-grid .acc-card').nth(0), target_position={'x': 90, 'y': 12})
+    page.wait_for_timeout(400)
     after = page.eval_on_selector_all('.acc-grid .acc-name', 'els => els.map(e => e.textContent.trim())')
     check('통장 순서 바꾸기', after[0] == names[1] and after[1] == names[0], (names, after))
     page.screenshot(path=os.path.join(SHOTS, 'bank_desktop.png'), full_page=True)
@@ -163,10 +165,15 @@ def desktop(browser, base):
     page.eval_on_selector('#categorySection', 'el => el.scrollIntoView()')
     page.wait_for_timeout(200)
     chips = page.eval_on_selector_all('#categorySection .cat-group:first-of-type .cat-chip', 'els => els.map(e => e.textContent.trim())')
-    check('카테고리 칩에 ◀ ▶', all(('◀' in c and '▶' in c) for c in chips[:-1]) and '◀' not in chips[-1], chips)
+    check('카테고리 칩에 ◀ ▶ 없음', all('◀' not in c and '▶' not in c for c in chips), chips)
+    check('카테고리 칩에 손잡이·수정',
+      page.locator('#categorySection .cat-group:first-of-type .cat-grip').count() >= 2 and
+      page.locator('#categorySection .cat-group:first-of-type .cat-edit').count() >= 2)
     before = page.eval_on_selector_all('#categorySection .cat-group:first-of-type .cat-name', 'els => els.map(e => e.textContent)')
-    page.click('#categorySection .cat-group:first-of-type [data-action="move-expense-cat"][data-dir="1"]')
-    page.wait_for_timeout(300)
+    src = page.locator('#categorySection .cat-group:first-of-type .cat-chip').nth(1)
+    src.scroll_into_view_if_needed()
+    src.drag_to(page.locator('#categorySection .cat-group:first-of-type .cat-chip').nth(0), target_position={'x': 4, 'y': 12})
+    page.wait_for_timeout(400)
     after = page.eval_on_selector_all('#categorySection .cat-group:first-of-type .cat-name', 'els => els.map(e => e.textContent)')
     check('카테고리 순서 바꾸기', after[0] == before[1] and after[1] == before[0], (before, after))
     saved = page.evaluate("JSON.parse(localStorage.getItem('soso-ledger:data:v1')).settings.expenseCategories.slice(0,3)")
@@ -180,7 +187,7 @@ def desktop(browser, base):
     page.wait_for_timeout(600)
     page.click('[data-action="open-settings"]')
     page.wait_for_timeout(450)
-    check('설정에 버전 1.7.1', '버전 1.7.1' in page.inner_text('#modalRoot'), page.inner_text('#modalRoot')[-200:])
+    check('설정에 버전 1.7.2', '버전 1.7.2' in page.inner_text('#modalRoot'), page.inner_text('#modalRoot')[-200:])
     page.click('[data-action="close-modal"]')
     page.click('.tab[data-tab="card"]')
     page.wait_for_timeout(300)
@@ -236,7 +243,7 @@ def live(browser):
     check('라이브 탭 7개', len(tabs) == 7 and tabs[-1] == '카드', tabs)
     page.click('[data-action="open-settings"]')
     page.wait_for_timeout(600)
-    check('라이브 버전 1.7.1', '버전 1.7.1' in page.inner_text('#modalRoot'), page.inner_text('#modalRoot')[-200:])
+    check('라이브 버전 1.7.2', '버전 1.7.2' in page.inner_text('#modalRoot'), page.inner_text('#modalRoot')[-200:])
     page.click('[data-action="close-modal"]')
     page.click('.tab[data-tab="card"]')
     page.wait_for_timeout(500)

@@ -1056,11 +1056,15 @@
      - 통장 탭: 통장(kind !== 'card')만 보여 주고, 연결한 카드의 이번 달 출금 예정과
        출금 후 예상 잔액을 함께 보여 줍니다.
      - 카드 탭: 카드 결제 예정·선결제·청구할인/보정·할부 모아보기 (아래 viewCard) */
-  function moveAccountTools(acc) {
-    return '<button type="button" class="ord-btn" data-action="move-account" data-id="' + esc(acc.id) +
-      '" data-dir="-1" aria-label="' + esc(acc.name) + ' 앞으로" title="앞으로">◀</button>' +
-      '<button type="button" class="ord-btn" data-action="move-account" data-id="' + esc(acc.id) +
-      '" data-dir="1" aria-label="' + esc(acc.name) + ' 뒤로" title="뒤로">▶</button>';
+  /* v1.7.2 — 화살표(◀▶) 대신 카드 왼쪽의 손잡이(6점)를 끌어 순서를 바꿉니다. */
+  function accountGripHTML() {
+    return '<span class="acc-grip" draggable="true" aria-hidden="true" title="끌어서 순서 바꾸기"></span>';
+  }
+
+  function accountDeleteBtn(acc) {
+    var what = acc.kind === 'card' ? '카드' : '통장';
+    return '<button type="button" class="btn ghost sm acc-del" data-action="del-account" data-id="' + esc(acc.id) +
+      '" aria-label="' + esc(acc.name) + ' ' + what + ' 삭제" title="' + esc(acc.name) + ' 삭제">✕</button>';
   }
 
   /* ---------------------------------------------------------------- 매달 반복 이체 (v1.7.1) */
@@ -1433,7 +1437,8 @@
       ? ' · 수입 ' + (incomeIn > 0 ? '+' : '') + C.won(incomeIn) + '원 · 이체 ' + (net > 0 ? '+' : '') + C.won(net) + '원' +
         (expOut ? ' · 지출 -' + C.won(expOut) + '원' : '') + (preOut ? ' · 선결제 -' + C.won(preOut) + '원' : '') + ' 자동 반영'
       : '';
-    return '<section class="card acc-card">' +
+    return '<section class="card acc-card" data-drag-item="account" data-drag-id="' + esc(acc.id) + '">' +
+      accountGripHTML() +
       '<header><div><div class="acc-name"><span class="badge-kind bank">' +
       C.accountKindLabel(acc.kind) + '</span>' + esc(acc.name) + '</div>' +
       '<div class="tiny muted">' + esc(sub) + esc(netNote) + '</div></div>' +
@@ -1447,9 +1452,9 @@
       '<input type="text" inputmode="numeric" data-entry-amount="' + esc(acc.id) + '" placeholder="-12,000" aria-label="금액">' +
       '<button type="button" class="btn sm primary" data-action="add-entry" data-id="' + esc(acc.id) + '">추가</button>' +
       '</div>' +
-      '<div class="acc-tools">' + moveAccountTools(acc) +
+      '<div class="acc-tools">' +
       '<button type="button" class="btn ghost sm" data-action="edit-account" data-id="' + esc(acc.id) + '">수정</button>' +
-      '<button type="button" class="btn ghost sm" data-action="del-account" data-id="' + esc(acc.id) + '">통장 삭제</button>' +
+      accountDeleteBtn(acc) +
       '</div>' +
       '</section>';
   }
@@ -1484,7 +1489,7 @@
       '<div class="tiny muted bill-note">※ 카드를 이 통장에 연결하면 카드마다 <b>출금 예정 (MM.DD) → 출금 후 예상 잔액</b>을 보여 줘요. 연결은 카드 탭 → 수정에서 고르고, 카드값을 미리 넣으려면 카드 탭의 <b>＋ 선결제</b>를 쓰세요. 일반 이체는 통장끼리만 돼요.</div>' +
       '</section>' +
       recurringCheckHTML(ym) +
-      '<section class="acc-grid">' + (bankHTML || '<div class="card empty-note">통장을 추가해 보세요. 이체로 잔액을 옮기려면 통장이 2개 이상 있어야 해요.</div>') + '</section>' +
+      '<section class="acc-grid" data-drag-container="accounts">' + (bankHTML || '<div class="card empty-note">통장을 추가해 보세요. 이체로 잔액을 옮기려면 통장이 2개 이상 있어야 해요.</div>') + '</section>' +
       recurringRulesHTML();
   }
 
@@ -1514,7 +1519,8 @@
       ? '<div class="bill-line over-note"><span>차감이 사용액보다 ' + C.won(-bill.raw) + '원 많아 0원으로 보여 줘요</span><span></span><span></span></div>'
       : '';
 
-    return '<section class="card acc-card acc-card-bill">' +
+    return '<section class="card acc-card acc-card-bill" data-drag-item="account" data-drag-id="' + esc(acc.id) + '">' +
+      accountGripHTML() +
       '<header><div><div class="acc-name"><span class="badge-kind card">' +
       C.accountKindLabel(acc.kind) + '</span>' + esc(acc.name) + '</div>' +
       '<div class="tiny muted">' + subLine + '</div></div>' +
@@ -1536,9 +1542,9 @@
       '</div>' +
       '<div class="bill-foot"><span class="bill-pill">' + esc(p.month + '월 누적 사용 ' + C.won(thisUse) + '원') +
       ' <em>(다음 달 ' + nextP.month + '월' + (day ? ' ' + day + '일' : '') + ' 청구 예정)</em></span>' +
-      '<div class="bill-actions">' + moveAccountTools(acc) +
+      '<div class="bill-actions">' +
       '<button type="button" class="btn ghost sm" data-action="edit-account" data-id="' + esc(acc.id) + '">수정</button>' +
-      '<button type="button" class="btn ghost sm" data-action="del-account" data-id="' + esc(acc.id) + '">카드 삭제</button>' +
+      accountDeleteBtn(acc) +
       '</div></div>' +
       '</section>';
   }
@@ -1596,7 +1602,7 @@
       '</div>' +
       '<div class="tiny muted bill-note">※ 할부는 1회차가 결제한 달 사용액에 들어가고, 2회차부터는 카드 청구일 기준 그 달 사용액으로 잡혀 다음 달에 결제돼요. <b>＋ 선결제</b>는 통장에서 카드로 미리 넣는 돈이라 그 통장 잔액과 이 카드의 최종 출금 예정액에서 함께 빠져요. <b>＋ 청구할인·보정</b>은 통신비 할인처럼 실제 청구서에서 빠지는 금액을 적어 두는 곳이에요.</div>' +
       '</section>' +
-      '<section class="acc-grid">' + (bills.length
+      '<section class="acc-grid" data-drag-container="accounts">' + (bills.length
         ? bills.map(function (b) { return cardAccountHTML(b.acc); }).join('')
         : '<div class="card empty-note">카드를 추가해 보세요. 카드 이름을 실제 카드 이름(예: 국민카드)과 같게 두면 그 카드로 쓴 지출·고정지출이 자동으로 모여요.</div>') + '</section>' +
       installmentSectionHTML(ym);
@@ -1728,16 +1734,23 @@
   function quickChips() {
     var cats = expenseCategories();
     var out = [];
-    C.QUICK_CATEGORIES.forEach(function (q) {
-      if (cats.indexOf(q.category) < 0) return;
-      if (out.some(function (x) { return x.label === q.label; })) return;
-      out.push({ label: q.label, category: q.category, emoji: q.emoji, memo: q.memo });
-    });
-    var covered = out.map(function (x) { return x.category; });
+    var used = [];
+    /* v1.7.2 — 설정에서 바꾼 카테고리 순서를 그대로 따라갑니다.
+       기본 칩(카페·간식·교통·주유·아이들)은 그 카테고리 자리에 함께 놓입니다. */
     cats.forEach(function (c) {
-      if (covered.indexOf(c) >= 0) return;
+      var presets = C.QUICK_CATEGORIES.filter(function (q) {
+        return q.category === c && used.indexOf(q.label) < 0;
+      });
+      if (presets.length) {
+        presets.forEach(function (q) {
+          used.push(q.label);
+          out.push({ label: q.label, category: q.category, emoji: q.emoji, memo: q.memo });
+        });
+        return;
+      }
+      if (used.indexOf(c) >= 0) return;
       out.push({ label: c, category: c, emoji: CATEGORY_EMOJI[c] || '🏷️', memo: '' });
-      covered.push(c);
+      used.push(c);
     });
     return out;
   }
@@ -1950,6 +1963,7 @@
   function closeModal() {
     document.getElementById('modalRoot').innerHTML = '';
     document.body.style.overflow = '';
+    catRenameReturn = '';
     ui.receipt = null;
     clearPickPending();
     if (renderSyncPending) { renderSyncPending = false; render(); }
@@ -3176,21 +3190,23 @@
     var last = list.length ? list[list.length - 1] : '';
     return list.map(function (name) {
       var locked = name === last;
-      /* 맨 끝 기본 카테고리(기타·기타수입)는 순서도 바꾸지 않고 지우지도 않습니다 */
+      /* 맨 끝 기본 카테고리(기타·기타수입)는 순서도 바꾸지 않고, 이름도 지우지도 않습니다 */
       if (locked) return '<span class="cat-chip locked">' + esc(name) + '</span>';
-      return '<span class="cat-chip">' +
-        '<button type="button" class="cat-move" data-action="move-' + kind + '-cat" data-cat="' + esc(name) +
-        '" data-dir="-1" aria-label="' + esc(name) + ' 앞으로" title="앞으로">◀</button>' +
+      /* v1.7.2 — 화살표 대신 손잡이(⠿)를 끌어 순서를 바꾸고, ‘수정’으로 이름을 바꿉니다. */
+      return '<span class="cat-chip" data-drag-item="cat" data-drag-kind="' + kind +
+        '" data-drag-key="' + esc(name) + '" draggable="true" title="끌어서 순서 바꾸기">' +
+        '<span class="cat-grip" aria-hidden="true"></span>' +
         '<span class="cat-name">' + esc(name) + '</span>' +
-        '<button type="button" class="cat-move" data-action="move-' + kind + '-cat" data-cat="' + esc(name) +
-        '" data-dir="1" aria-label="' + esc(name) + ' 뒤로" title="뒤로">▶</button>' +
+        '<button type="button" class="cat-edit" data-action="rename-' + kind + '-cat" data-cat="' + esc(name) +
+        '" aria-label="' + esc(name) + ' 이름 수정" title="' + esc(name) + ' 이름 수정">수정</button>' +
         '<button type="button" class="cat-del" data-action="remove-' + kind + '-cat" data-cat="' + esc(name) +
         '" aria-label="' + esc(name) + ' 카테고리 삭제" title="' + esc(name) + ' 삭제">×</button>' +
         '</span>';
     }).join('');
   }
 
-  /* 카테고리 순서 바꾸기 — 내역 입력·고정지출·빠른 입력·필터가 이 순서를 그대로 따릅니다. */
+  /* 카테고리 순서 바꾸기 — 내역 입력·고정지출·빠른 입력·필터가 이 순서를 그대로 따릅니다.
+     (v1.7.2부터 화면에서는 드래그로 바꾸고, 이 함수는 예전 ◀▶ 동작을 부르는 곳이 있을 때만 씁니다.) */
   function moveCategoryFromSettings(name, kind, dir) {
     var income = kind === 'income';
     var res = C.moveCategory(income ? incomeCategories() : expenseCategories(), name, dir, kind);
@@ -3209,7 +3225,7 @@
       '<p>추가·삭제한 카테고리는 내역 입력, 고정지출, 빠른 입력, 영수증 AI, 필터에 바로 반영됩니다.</p>' +
       '<div class="cat-group">' +
       '<div class="cat-label">지출 카테고리 (' + exp.length + '개)</div>' +
-      '<div class="cat-chips">' + categoryChipsHTML(exp, 'expense') + '</div>' +
+      '<div class="cat-chips" data-drag-container="cats">' + categoryChipsHTML(exp, 'expense') + '</div>' +
       '<div class="cat-add">' +
       '<input id="newExpenseCat" type="text" maxlength="' + C.CATEGORY_NAME_MAX + '" data-action="new-expense-cat" ' +
       'placeholder="새 지출 카테고리 이름 (예: 구독, 반려동물)" aria-label="추가할 지출 카테고리 이름" autocomplete="off">' +
@@ -3217,13 +3233,15 @@
       '</div></div>' +
       '<div class="cat-group">' +
       '<div class="cat-label">수입 카테고리 (' + inc.length + '개)</div>' +
-      '<div class="cat-chips">' + categoryChipsHTML(inc, 'income') + '</div>' +
+      '<div class="cat-chips" data-drag-container="cats">' + categoryChipsHTML(inc, 'income') + '</div>' +
       '<div class="cat-add">' +
       '<input id="newIncomeCat" type="text" maxlength="' + C.CATEGORY_NAME_MAX + '" data-action="new-income-cat" ' +
       'placeholder="새 수입 카테고리 이름" aria-label="추가할 수입 카테고리 이름" autocomplete="off">' +
       '<button type="button" class="btn primary sm" data-action="add-income-cat">＋ 추가</button>' +
       '</div></div>' +
-      '<p class="tiny muted">• 삭제해도 기존에 입력된 내역/고정지출 기록은 지워지지 않아요. (‘기타’는 기본 유지)<br>' +
+      '<p class="tiny muted">• 칩을 <b>꾹 누른 채 끌거나</b>(모바일·태블릿) <b>마우스로 끌어</b>(PC) 순서를 바꿔요. (‘기타’는 맨 끝 고정)<br>' +
+      '• <b>수정</b>을 누르면 이름을 바꿀 수 있고, 지난 내역·고정지출의 카테고리 이름도 함께 바뀌어요.<br>' +
+      '• 삭제해도 기존에 입력된 내역/고정지출 기록은 지워지지 않아요.<br>' +
       '• 클라우드에 연결되어 있으면 PC·폰·태블릿에 추가한 카테고리가 같이 동기화돼요.</p>';
   }
 
@@ -3233,13 +3251,15 @@
 
   /* 카테고리만 다시 그립니다 — 설정 모달의 스크롤과 다른 칸의 입력 상태는 그대로 두고,
      방금 쓰던 입력칸에 다시 포커스를 둡니다. */
-  function paintCategorySection(kind) {
+  function paintCategorySection(kind, focus) {
     var sec = document.getElementById('categorySection');
     if (!sec) return;
     var modal = sec.closest('.modal');
     var top = modal ? modal.scrollTop : 0;
     sec.innerHTML = categorySectionInner();
     if (modal) modal.scrollTop = top;
+    /* 드래그·이름 수정 뒤에는 입력칸으로 포커스를 옮기지 않습니다 */
+    if (focus === false) return;
     var input = document.getElementById(kind === 'income' ? 'newIncomeCat' : 'newExpenseCat');
     if (input) input.focus({ preventScroll: true });
   }
@@ -3251,6 +3271,7 @@
     if (res.reason === 'long') return '카테고리 이름은 ' + C.CATEGORY_NAME_MAX + '자까지 넣을 수 있어요';
     if (res.reason === 'reserved') return '‘고정지출·이체·전체’는 카테고리 이름으로 쓸 수 없어요';
     if (res.reason === 'dup') return '“' + res.name + '”는 이미 목록에 있는 카테고리예요';
+    if (res.reason === 'same') return '지금 이름과 같아요';
     if (res.reason === 'default') return '“' + last + '”는 기본 카테고리라 지울 수 없어요';
     return '이미 목록에 없는 카테고리예요';
   }
@@ -3282,6 +3303,77 @@
     paintCategorySection(kind);
     render();
     toast('“' + res.name + '” 카테고리를 지웠어요 — 지난 기록의 카테고리는 그대로예요', 3000);
+  }
+
+  /* ---------------------------------------------------------------- 카테고리 이름 수정 (v1.7.2) */
+  /* 이름 수정 모달을 닫으면 설정 → 카테고리 관리로 돌아오도록 기억해 둡니다. */
+  var catRenameReturn = '';
+
+  function openCategoryRenameModal(name, kind) {
+    catRenameReturn = kind || 'expense';
+    var income = kind === 'income';
+    var list = income ? incomeCategories() : expenseCategories();
+    if (name === (income ? C.DEFAULT_INCOME_CATEGORY : C.DEFAULT_EXPENSE_CATEGORY)) {
+      catRenameReturn = '';
+      toast('기본 카테고리는 이름을 바꿀 수 없어요');
+      return;
+    }
+    openModal(modalShell('카테고리 이름 바꾸기',
+      '<div class="tx-hint">이름을 바꾸면 <b>지난 모든 달의 내역과 고정지출</b>에 들어 있던 카테고리 이름도 함께 바뀌어요.</div>' +
+      '<div class="field" style="margin-top:12px"><label>기존 이름</label>' +
+      '<div class="cat-old-name">' + esc(name) + '</div></div>' +
+      '<div class="field" style="margin-top:10px"><label for="catRenameInput">새 이름</label>' +
+      '<input id="catRenameInput" type="text" maxlength="' + C.CATEGORY_NAME_MAX + '" value="' + esc(name) + '" autocomplete="off" ' +
+      'placeholder="예: 간식·음료"></div>' +
+      '<div class="cat-rename-note">' +
+      '<div>• 모든 달의 월별 가계부·고정지출 내역이 자동으로 바뀌어요</div>' +
+      '<div>• 이미 있는 다른 카테고리 이름과는 중복할 수 없어요</div>' +
+      '<div>• ' + C.CATEGORY_NAME_MAX + '자까지 쓸 수 있고, ‘고정지출·이체·전체’는 쓸 수 없어요</div>' +
+      '</div>' +
+      '<div class="tx-hint tiny" style="margin-top:8px">이 목록의 카테고리가 ' + String(list.length) + '개예요.</div>',
+      '<button type="button" class="btn" data-action="cat-rename-cancel">취소</button>' +
+      '<button type="button" class="btn primary" data-action="cat-rename-save" data-kind="' + (income ? 'income' : 'expense') +
+      '" data-cat="' + esc(name) + '">이름 변경</button>', 'narrow'));
+    var input = document.getElementById('catRenameInput');
+    if (input) { input.focus({ preventScroll: true }); try { input.select(); } catch (e) { /* noop */ } }
+  }
+
+  /* 이름 수정 모달을 닫고 설정 → 카테고리 관리로 돌아갑니다. */
+  function closeCategoryRename() {
+    var kind = catRenameReturn;
+    catRenameReturn = '';
+    closeModal();
+    if (!kind) return;
+    openSettings();
+    setTimeout(function () {
+      var sec = document.getElementById('categorySection');
+      if (sec) sec.scrollIntoView({ block: 'start' });
+    }, 30);
+  }
+
+  function saveCategoryRename(kind, oldName) {
+    var income = kind === 'income';
+    var input = document.getElementById('catRenameInput');
+    var res = C.renameCategory(income ? incomeCategories() : expenseCategories(), oldName, input ? input.value : '', kind);
+    if (!res.ok) {
+      var msg = res.reason === 'default'
+        ? '“' + oldName + '”은 기본 카테고리라 이름을 바꿀 수 없어요'
+        : categoryOpFailed(res, kind);
+      toast(msg);
+      if (input) { input.focus({ preventScroll: true }); try { input.select(); } catch (e) { /* noop */ } }
+      return;
+    }
+    if (income) state.settings.incomeCategories = res.categories;
+    else state.settings.expenseCategories = res.categories;
+    /* 지난 모든 달의 내역·고정지출 카테고리도 함께 바꿉니다. */
+    var rec = C.renameCategoryRecords(state.months, res.name, res.newName, kind);
+    if (ui.filter && ui.filter.cat === res.name) ui.filter.cat = res.newName;
+    persist();
+    closeCategoryRename();
+    render();
+    var n = rec.txCount + rec.itemCount;
+    toast('“' + res.name + '” → “' + res.newName + '” 이름을 바꿨어요' +
+      (n ? ' · 지난 기록 ' + n + '건도 함께 바뀜' : ''), 3800);
   }
 
   /* ---------------------------------------------------------------- 설정 */
@@ -3335,7 +3427,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.7.1 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.7.2 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }
@@ -4204,11 +4296,229 @@
     toast('선결제를 취소했습니다');
   }
 
+  /* ================================================================ 드래그로 순서 바꾸기 (v1.7.2) */
+  /* 카테고리 칩과 통장·카드 카드를 끌어서 순서를 바꿉니다.
+     - PC(마우스): HTML5 dragstart · dragover · drop · dragend
+     - 모바일·태블릿(손가락): touchstart(꾹 누르기) · touchmove · touchend
+     끌고 있는 항목은 #E6F7F0 바탕 · #0F9D74 테두리로 들어 올려 보이고,
+     놓일 자리에는 점선 자리(drag-ghost)가 따라가 눈에 보입니다. */
+  var dragState = null;
+  var DRAG_HOLD_MS = 180;    /* 손가락으로 꾹 누르는 시간 */
+  var DRAG_TOL = 8;          /* 이만큼 움직이면 그냥 스크롤로 봅니다 */
+
+  function dragItemOf(target) {
+    if (!target || !target.closest) return null;
+    return target.closest('[data-drag-item]');
+  }
+
+  function dragGhostFor(item) {
+    var r = item.getBoundingClientRect();
+    var ghost = document.createElement('div');
+    ghost.className = 'drag-ghost' + (item.getAttribute('data-drag-item') === 'account' ? ' acc' : '');
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.style.width = Math.max(24, Math.round(r.width)) + 'px';
+    ghost.style.height = Math.max(18, Math.round(r.height)) + 'px';
+    return ghost;
+  }
+
+  /* 손가락·마우스가 있는 자리에 맞춰 놓일 자리(점선)를 옮깁니다. */
+  function dragPlace(d) {
+    var items = Array.prototype.slice.call(d.host.querySelectorAll('[data-drag-item]')).filter(function (el) {
+      return el !== d.item;
+    });
+    var idx = items.length;
+    for (var i = 0; i < items.length; i++) {
+      var r = items[i].getBoundingClientRect();
+      if (d.vertical) {
+        if (d.point.y < r.top + r.height / 2) { idx = i; break; }
+      } else {
+        if (d.point.y < r.top) { idx = i; break; }
+        if (d.point.y <= r.bottom && d.point.x < r.left + r.width / 2) { idx = i; break; }
+      }
+    }
+    d.index = idx;
+    var before = items[idx] || null;
+    if (before) d.host.insertBefore(d.ghost, before);
+    else d.host.appendChild(d.ghost);
+  }
+
+  function dragBegin(d) {
+    d.active = true;
+    d.vertical = d.mode === 'account';
+    d.ghost = dragGhostFor(d.item);
+    d.item.classList.add('dragging');
+    d.host.insertBefore(d.ghost, d.item.nextSibling);
+    d.index = null;
+    dragPlace(d);
+    document.body.classList.add('is-dragging');
+  }
+
+  function dragCleanupDom(d) {
+    if (d.timer) { clearTimeout(d.timer); d.timer = null; }
+    if (d.ghost && d.ghost.parentNode) d.ghost.parentNode.removeChild(d.ghost);
+    if (d.item) d.item.classList.remove('dragging');
+    document.body.classList.remove('is-dragging');
+  }
+
+  /* 놓은 자리로 실제 순서를 바꾸고 저장합니다. */
+  function dragCommit(d) {
+    if (d.index == null) return;
+    if (d.mode === 'cat') {
+      var kind = d.item.getAttribute('data-drag-kind') === 'income' ? 'income' : 'expense';
+      var name = d.item.getAttribute('data-drag-key') || '';
+      var income = kind === 'income';
+      var res = C.moveCategoryTo(income ? incomeCategories() : expenseCategories(), name, d.index, kind);
+      if (!res.ok) return;
+      if (income) state.settings.incomeCategories = res.categories;
+      else state.settings.expenseCategories = res.categories;
+      persist();
+      paintCategorySection(kind, false);
+      render();
+    } else {
+      var id = d.item.getAttribute('data-drag-id') || '';
+      var moved = C.moveAccountTo(state.accounts, id, d.index);
+      if (!moved.ok || !moved.moved) return;
+      state.accounts = moved.accounts;
+      persist();
+      render();
+      toast('순서를 바꿨어요', 1400);
+    }
+  }
+
+  function dragFinish(commit) {
+    var d = dragState;
+    dragState = null;
+    if (!d) return;
+    var active = !!d.active;
+    var index = d.index;
+    dragCleanupDom(d);
+    if (!commit || !active) return;
+    d.index = index;
+    dragCommit(d);
+  }
+
+  /* ---- PC: HTML5 드래그 */
+  function onDragStart(e) {
+    /* 손가락 드래그(touch) 중에는 안드로이드가 스스로 시작하는 끌기를 막습니다. */
+    if (dragState && !dragState.mouse) {
+      if (e.preventDefault) e.preventDefault();
+      return;
+    }
+    if (dragState) return;
+    var item = dragItemOf(e.target);
+    if (!item) return;
+    /* 통장·카드는 왼쪽 손잡이를 잡았을 때만 끕니다(카드 안 입력칸·버튼 보호) */
+    if (item.getAttribute('data-drag-item') === 'account' && !(e.target.closest && e.target.closest('.acc-grip'))) {
+      e.preventDefault();
+      return;
+    }
+    var host = item.closest('[data-drag-container]');
+    if (!host) return;
+    var d = {
+      item: item, host: host, mode: item.getAttribute('data-drag-item'), mouse: true,
+      point: { x: e.clientX || 0, y: e.clientY || 0 }, active: false, index: null, ghost: null, timer: null
+    };
+    dragState = d;
+    try {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', item.getAttribute('data-drag-key') || item.getAttribute('data-drag-id') || '');
+      if (e.dataTransfer.setDragImage) e.dataTransfer.setDragImage(item, 24, 18);
+    } catch (err) { /* DataTransfer 없는 환경 */ }
+    dragBegin(d);
+  }
+
+  function onDragOver(e) {
+    var d = dragState;
+    if (!d || !d.mouse) return;
+    if (!d.host.contains(e.target)) return;
+    e.preventDefault();
+    try { e.dataTransfer.dropEffect = 'move'; } catch (err) { /* noop */ }
+    d.point = { x: e.clientX || 0, y: e.clientY || 0 };
+    dragPlace(d);
+  }
+
+  function onDrop(e) {
+    var d = dragState;
+    if (!d || !d.mouse) return;
+    if (!d.host.contains(e.target)) return;
+    e.preventDefault();
+    dragFinish(true);
+  }
+
+  function onDragEnd() {
+    if (dragState && dragState.mouse) dragFinish(false);
+  }
+
+  /* ---- 모바일·태블릿: 손가락 드래그 (꾹 누른 뒤 이동) */
+  function onDragTouchStart(e) {
+    if (dragState) return;
+    if (!e.touches || e.touches.length !== 1) return;
+    var item = dragItemOf(e.target);
+    if (!item) return;
+    if (item.getAttribute('data-drag-item') === 'account' && !(e.target.closest && e.target.closest('.acc-grip'))) return;
+    /* 칩의 ‘수정·×’ 버튼을 누를 때는 드래그를 시작하지 않습니다 */
+    if (item.getAttribute('data-drag-item') !== 'account' && e.target.closest && e.target.closest('button')) return;
+    var host = item.closest('[data-drag-container]');
+    if (!host) return;
+    var t = e.touches[0];
+    var d = {
+      item: item, host: host, mode: item.getAttribute('data-drag-item'), mouse: false,
+      point: { x: t.clientX, y: t.clientY }, start: { x: t.clientX, y: t.clientY },
+      active: false, index: null, ghost: null, timer: null
+    };
+    d.timer = setTimeout(function () {
+      if (dragState !== d || d.active) return;
+      dragBegin(d);
+      if (navigator.vibrate) { try { navigator.vibrate(12); } catch (err) { /* noop */ } }
+    }, DRAG_HOLD_MS);
+    dragState = d;
+  }
+
+  function onDragTouchMove(e) {
+    var d = dragState;
+    if (!d || d.mouse) return;
+    if (!d.active) {
+      var t0 = e.touches && e.touches[0];
+      if (t0 && (Math.abs(t0.clientX - d.start.x) > DRAG_TOL || Math.abs(t0.clientY - d.start.y) > DRAG_TOL)) {
+        dragCleanupDom(d);
+        dragState = null;      /* 꾹 누르기 전에 움직였으면 그냥 스크롤 */
+      }
+      return;
+    }
+    if (e.cancelable) e.preventDefault();   /* 드래그 중에는 화면이 따라 스크롤되지 않게 */
+    var t = e.touches && e.touches[0];
+    if (!t) return;
+    d.point = { x: t.clientX, y: t.clientY };
+    dragPlace(d);
+  }
+
+  function onDragTouchEnd(e) {
+    var d = dragState;
+    if (!d || d.mouse) return;
+    if (d.active && e.cancelable) e.preventDefault();
+    dragFinish(!!d.active);
+  }
+
+  function onDragTouchCancel() {
+    var d = dragState;
+    if (!d || d.mouse) return;
+    dragFinish(false);
+  }
+
   /* ================================================================ 이벤트 */
   function bindGlobal() {
     document.addEventListener('click', onClick);
     document.addEventListener('change', onChange);
     document.addEventListener('input', onInput);
+    /* v1.7.2 드래그로 순서 바꾸기 */
+    document.addEventListener('dragstart', onDragStart);
+    document.addEventListener('dragover', onDragOver);
+    document.addEventListener('drop', onDrop);
+    document.addEventListener('dragend', onDragEnd);
+    document.addEventListener('touchstart', onDragTouchStart, { passive: true });
+    document.addEventListener('touchmove', onDragTouchMove, { passive: false });
+    document.addEventListener('touchend', onDragTouchEnd);
+    document.addEventListener('touchcancel', onDragTouchCancel);
     document.addEventListener('keydown', function (e) {
       if (lockView.mode) { handleLockKey(e); return; }
       if (e.key === 'Escape' && document.getElementById('modalRoot').innerHTML) closeModal();
@@ -4240,6 +4550,12 @@
       if (e.key === 'Enter' && e.target && e.target.id === 'newIncomeCat') {
         e.preventDefault();
         addCategoryFromSettings('income');
+      }
+      /* 카테고리 이름 수정 모달: Enter 로 바로 저장 */
+      if (e.key === 'Enter' && e.target && e.target.id === 'catRenameInput') {
+        e.preventDefault();
+        var renameBtn = document.querySelector('#modalRoot [data-action="cat-rename-save"]');
+        if (renameBtn) renameBtn.click();
       }
       if (e.key === 'Enter' && ui.mode === 'quick') {
         var t = e.target;
@@ -4346,6 +4662,13 @@
     if (!el) return;
     var action = el.getAttribute('data-action');
 
+    /* 이름 수정 모달에서 ✕·바깥을 누르면 설정 → 카테고리 관리로 돌아갑니다. */
+    if (catRenameReturn && (action === 'close-modal' || action === 'backdrop')) {
+      if (action === 'backdrop' && e.target !== el) return;
+      closeCategoryRename();
+      return;
+    }
+
     switch (action) {
       case 'tab': go(el.getAttribute('data-tab')); break;
       case 'theme': {
@@ -4413,6 +4736,10 @@
       case 'remove-income-cat': removeCategoryFromSettings(el.getAttribute('data-cat'), 'income'); break;
       case 'move-expense-cat': moveCategoryFromSettings(el.getAttribute('data-cat'), 'expense', Number(el.getAttribute('data-dir'))); break;
       case 'move-income-cat': moveCategoryFromSettings(el.getAttribute('data-cat'), 'income', Number(el.getAttribute('data-dir'))); break;
+      case 'rename-expense-cat': openCategoryRenameModal(el.getAttribute('data-cat'), 'expense'); break;
+      case 'rename-income-cat': openCategoryRenameModal(el.getAttribute('data-cat'), 'income'); break;
+      case 'cat-rename-save': saveCategoryRename(el.getAttribute('data-kind'), el.getAttribute('data-cat')); break;
+      case 'cat-rename-cancel': closeCategoryRename(); break;
 
       /* 앱 잠금 */
       case 'lock-key': lockPress(el.getAttribute('data-key')); break;

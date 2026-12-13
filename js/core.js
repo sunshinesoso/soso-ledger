@@ -177,6 +177,97 @@
     return { ok: true, name: n, categories: list, from: at, to: to };
   }
 
+  /* 카테고리 목록 받기 — 배열을 그대로 넘겨도 되고, 상태(state)·설정(settings)을 넘겨도 됩니다. */
+  function categoryListOf(raw, kind) {
+    var income = kind === 'income';
+    var defs = income ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+    var last = income ? DEFAULT_INCOME_CATEGORY : DEFAULT_EXPENSE_CATEGORY;
+    var src = raw;
+    if (!Array.isArray(src)) {
+      var st = settingsOf(src);
+      src = st[income ? 'incomeCategories' : 'expenseCategories'];
+    }
+    return normalizeCategoryList(src, defs, last);
+  }
+
+  /* 카테고리 이름 바꾸기 (v1.7.2) — 같은 자리에서 이름만 바꿉니다.
+     지울 수 없는 기본 카테고리(기타·기타수입)는 바꾸지 않고, 이미 있는 이름·예약 이름은 막습니다. */
+  function renameCategory(raw, name, newName, kind) {
+    var list = categoryListOf(raw, kind);
+    var last = kind === 'income' ? DEFAULT_INCOME_CATEGORY : DEFAULT_EXPENSE_CATEGORY;
+    var n = normalizeCategoryName(name);
+    var nn = normalizeCategoryName(newName);
+    if (!n || list.indexOf(n) < 0) return { ok: false, reason: 'missing', name: n, categories: list };
+    if (n === last) return { ok: false, reason: 'default', name: n, categories: list };
+    if (!nn) return { ok: false, reason: 'empty', name: n, categories: list };
+    if (nn.length > CATEGORY_NAME_MAX) return { ok: false, reason: 'long', name: n, categories: list };
+    if (RESERVED_CATEGORIES.indexOf(nn) >= 0) return { ok: false, reason: 'reserved', name: n, categories: list };
+    if (nn === n) return { ok: false, reason: 'same', name: n, categories: list };
+    if (list.indexOf(nn) >= 0) return { ok: false, reason: 'dup', name: nn, categories: list };
+    var at = list.indexOf(n);
+    list[at] = nn;
+    return { ok: true, name: n, newName: nn, at: at, categories: list };
+  }
+
+  /* 카테고리 이름을 바꾸면 지난 기록의 카테고리 글자도 함께 바꿉니다 (v1.7.2).
+     - 모든 달의 내역(txs) — 그 구분(지출/수입)의 내역만
+     - 모든 달의 고정지출 항목(items)의 category
+     - 예전 기록이 구분(kind) 자리에 카테고리를 넣어 둔 경우 그 kind
+     고정지출 그룹 이름은 화면에서 카테고리로 묶어 보여 주므로 건드리지 않습니다. */
+  function renameCategoryRecords(months, name, newName, kind) {
+    var income = kind === 'income';
+    var from = normalizeCategoryName(name);
+    var to = normalizeCategoryName(newName);
+    var out = { txCount: 0, itemCount: 0 };
+    if (!from || !to || from === to) return out;
+    var src = (months && typeof months === 'object') ? months : {};
+    Object.keys(src).forEach(function (k) {
+      var m = src[k];
+      if (!m || typeof m !== 'object') return;
+      (Array.isArray(m.txs) ? m.txs : []).forEach(function (t) {
+        if (!t) return;
+        var type = t.type === 'income' ? 'income' : (t.type === 'transfer' ? 'transfer' : 'expense');
+        if (type === 'transfer') return;               /* 이체는 카테고리가 늘 ‘이체’ */
+        if ((type === 'income') !== income) return;    /* 지출↔수입은 이름이 같아도 다른 목록 */
+        if (String(t.category || '') !== from) return;
+        t.category = to;
+        out.txCount++;
+      });
+      (Array.isArray(m.fixedGroups) ? m.fixedGroups : []).forEach(function (g) {
+        (Array.isArray(g && g.items) ? g.items : []).forEach(function (it) {
+          if (!it) return;
+          var changed = false;
+          if (String(it.category || '') === from) { it.category = to; changed = true; }
+          /* 예전 기록 중 구분(kind) 자리에 카테고리 이름이 들어 있던 경우만 함께 바꿉니다. */
+          var kd = String(it.kind || '');
+          if (kd && kd !== 'saving' && kd !== 'fixed' && kd === from) { it.kind = to; changed = true; }
+          if (changed) out.itemCount++;
+        });
+      });
+    });
+    return out;
+  }
+
+  /* 카테고리를 드래그한 자리로 옮기기 (v1.7.2).
+     toIndex는 ‘옮길 카테고리를 뺀 목록’에서 놓은 자리(0 ~ 마지막-1)입니다.
+     지울 수 없는 기본 카테고리(기타·기타수입)는 늘 맨 끝에 남습니다. */
+  function moveCategoryTo(raw, name, toIndex, kind) {
+    var last = kind === 'income' ? DEFAULT_INCOME_CATEGORY : DEFAULT_EXPENSE_CATEGORY;
+    var list = categoryListOf(raw, kind);
+    var n = normalizeCategoryName(name);
+    var at = list.indexOf(n);
+    if (at < 0) return { ok: false, reason: 'missing', categories: list };
+    if (n === last) return { ok: false, reason: 'locked', categories: list };
+    var max = list.length - 2;                        /* 기타는 늘 맨 끝 */
+    var to = Math.round(num(toIndex));
+    if (!isFinite(to) || to < 0) to = 0;
+    if (to > max) to = max;
+    if (to === at) return { ok: true, name: n, categories: list, from: at, to: at };
+    list.splice(at, 1);
+    list.splice(to, 0, n);
+    return { ok: true, name: n, categories: list, from: at, to: to };
+  }
+
   /* ---------------------------------------------------------------- 숫자/날짜 */
   function num(v) {
     if (typeof v === 'number') return isFinite(v) ? v : 0;
@@ -662,6 +753,37 @@
     list[at] = list[to];
     list[to] = tmp;
     return { ok: true, accounts: list, from: at, to: to };
+  }
+
+  /* 계좌를 드래그한 자리로 옮기기 (v1.7.2) — 같은 구분(통장끼리·카드끼리) 안에서만 옮깁니다.
+     toIndex는 ‘옮길 계좌를 뺀 같은 구분 목록’에서 놓은 자리(0 ~ 마지막)입니다.
+     통장과 카드가 한 배열에 섞여 있어도 서로의 자리를 빼앗지 않습니다. */
+  function moveAccountTo(accounts, id, toIndex) {
+    var list = (Array.isArray(accounts) ? accounts : []).slice();
+    var at = -1;
+    list.forEach(function (a, i) { if (at < 0 && a && a.id === id) at = i; });
+    if (at < 0) return { ok: false, accounts: list };
+    var kind = normalizeAccountKind(list[at].kind);
+    var same = [];
+    list.forEach(function (a, i) { if (normalizeAccountKind(a && a.kind) === kind) same.push(i); });
+    var from = same.indexOf(at);
+    var to = Math.round(num(toIndex));
+    if (!isFinite(to) || to < 0) to = 0;
+    if (to > same.length - 1) to = same.length - 1;
+    if (to === from) return { ok: true, accounts: list, from: from, to: to, moved: false };
+    var dragged = list.splice(at, 1)[0];
+    var rest = [];
+    list.forEach(function (a) { if (normalizeAccountKind(a && a.kind) === kind) rest.push(a); });
+    var insertAt;
+    if (rest.length === 0) {
+      insertAt = 0;
+    } else if (to >= rest.length) {
+      insertAt = list.indexOf(rest[rest.length - 1]) + 1;   /* 같은 구분의 맨 끝 */
+    } else {
+      insertAt = list.indexOf(rest[to]);
+    }
+    list.splice(insertAt, 0, dragged);
+    return { ok: true, accounts: list, from: from, to: to, moved: true };
   }
 
   /* ---------------------------------------------------------------- 매달 반복 이체 (v1.7.1) */
@@ -2298,6 +2420,10 @@
     addCategory: addCategory,
     removeCategory: removeCategory,
     moveCategory: moveCategory,
+    renameCategory: renameCategory,
+    renameCategoryRecords: renameCategoryRecords,
+    moveCategoryTo: moveCategoryTo,
+    moveAccountTo: moveAccountTo,
     FIXED_CATEGORY: FIXED_CATEGORY,
     TX_TYPES: TX_TYPES, TRANSFER_CATEGORY: TRANSFER_CATEGORY,
     ACCOUNT_KINDS: ACCOUNT_KINDS, ACCOUNT_KIND_LABEL: ACCOUNT_KIND_LABEL,

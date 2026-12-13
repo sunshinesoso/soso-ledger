@@ -261,7 +261,7 @@ def main():
         # ---------------------------------------------------------- 계좌 탭: 잔액 + 자동 반영
         open_tab(page, 'reserve')
         body = body_text(page)
-        check('계좌 탭 제목', '통장 / 카드 결제' in body)
+        check('계좌 탭 제목', '통장 (' in body and '월 기준)' in body, body[:120])
         check('생활비 통장 잔액 +2,500,000', balance_of(page, '생활비 통장') == '3750000', balance_of(page, '생활비 통장'))
         living = acc_card(page, '생활비 통장')
         check('카드 요약: 수입·이체 자동 반영', '수입 +2,500,000원 · 이체 0원 자동 반영' in living.inner_text(),
@@ -270,7 +270,7 @@ def main():
         check('최근 입출금에 수입 금액', '+2,500,000' in living.inner_text(), living.inner_text()[:260])
         check('수입 입금 행 강조 클래스', living.locator('.acc-entry.acc-income').count() == 1)
         check('통장 잔액 합계에 반영', sum_value(page, '통장 합계') == '3750000', sum_value(page, '통장 합계'))
-        check('안내 줄에 수입 설명', '수입에 입금 통장을 고르면' in body)
+        check('안내 줄에 수입 설명', '이체·수입·결제 지출·카드 선결제가 자동으로 반영' in body, body[:200])
         shot(page, 'soso-income-accounts.png', full=True)
 
         # ---------------------------------------------------------- 수입 수정 → 잔액 이동

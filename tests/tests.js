@@ -2056,6 +2056,117 @@
       CL.comparable(C.normalizeState(doc.state)) === CL.comparable(base), 'diff');
   }
 
+  /* ---------------------------------------------------- 카테고리 이름 수정·드래그 (v1.7.2) */
+  function runCategoryRenameTests() {
+    var C = root.SosoCore;
+    var CL = root.SosoCloud;
+
+    /* --- 이름 바꾸기 */
+    var r = C.renameCategory({ settings: {} }, '식비', '밥값', 'expense');
+    ok('이름 수정: 같은 자리에서 바뀜', r.ok && r.categories[0] === '밥값' && r.newName === '밥값', r);
+    eq('이름 수정: 개수 그대로', r.categories.length, C.defaultExpenseCategories().length);
+    eq('이름 수정: 앞뒤 공백은 정리', C.renameCategory(r.categories, '밥값', '  끼니  ', 'expense').newName, '끼니');
+    eq('이름 수정: 이미 있는 이름은 막음', C.renameCategory(r.categories, '밥값', '생필품', 'expense').reason, 'dup');
+    eq('이름 수정: 기본 카테고리는 막음', C.renameCategory(r.categories, '기타', '뭐든', 'expense').reason, 'default');
+    eq('이름 수정: 같은 이름은 막음', C.renameCategory(r.categories, '밥값', ' 밥값 ', 'expense').reason, 'same');
+    eq('이름 수정: 빈 이름은 막음', C.renameCategory(r.categories, '밥값', '   ', 'expense').reason, 'empty');
+    eq('이름 수정: 10자 초과는 막음', C.renameCategory(r.categories, '밥값', '가나다라마바사아자차카', 'expense').reason, 'long');
+    eq('이름 수정: 예약 이름은 막음', C.renameCategory(r.categories, '밥값', '전체', 'expense').reason, 'reserved');
+    eq('이름 수정: 목록에 없는 이름', C.renameCategory(r.categories, '없는이름', '새이름', 'expense').reason, 'missing');
+    var ri = C.renameCategory({ settings: { incomeCategories: ['급여', '부수입', '기타수입'] } }, '급여', '월급', 'income');
+    ok('이름 수정: 수입 카테고리도 바뀜', ri.ok && ri.categories[0] === '월급' && ri.categories[2] === '기타수입', ri);
+    eq('이름 수정: 수입 기본 카테고리는 막음', C.renameCategory(ri.categories, '기타수입', '기타', 'income').reason, 'default');
+
+    /* --- 지난 기록 함께 바꾸기 */
+    var months = {
+      '2026-11': {
+        txs: [
+          { id: 'a', type: 'expense', category: '식비', amount: 1000 },
+          { id: 'b', type: 'income', category: '급여', amount: 2000 },
+          { id: 'c', type: 'transfer', category: '이체', amount: 3000 },
+          { id: 'd', type: 'expense', category: '생필품', amount: 4000 }
+        ],
+        fixedGroups: [
+          { id: 'g1', items: [
+            { id: 'i1', category: '식비', kind: 'fixed', expected: 10, actual: 10 },
+            { id: 'i2', category: '식비', kind: 'saving', expected: 20, actual: 20 },
+            { id: 'i3', category: '교통', kind: 'fixed', expected: 30, actual: 30 }
+          ] }
+        ]
+      },
+      '2026-12': {
+        txs: [{ id: 'e', type: 'expense', category: '식비', amount: 5000 }],
+        fixedGroups: []
+      }
+    };
+    var rec = C.renameCategoryRecords(months, '식비', '밥값', 'expense');
+    eq('지난 기록: 바뀐 건수', [rec.txCount, rec.itemCount], [2, 2]);
+    eq('지난 기록: 모든 달 내역 바뀜',
+      [months['2026-11'].txs[0].category, months['2026-12'].txs[0].category], ['밥값', '밥값']);
+    eq('지난 기록: 수입·이체·다른 카테고리는 그대로',
+      [months['2026-11'].txs[1].category, months['2026-11'].txs[2].category, months['2026-11'].txs[3].category],
+      ['급여', '이체', '생필품']);
+    eq('지난 기록: 고정지출 항목 카테고리 바뀜',
+      months['2026-11'].fixedGroups[0].items.map(function (i) { return i.category; }), ['밥값', '밥값', '교통']);
+    eq('지난 기록: 고정지출 kind 는 건드리지 않음',
+      months['2026-11'].fixedGroups[0].items.map(function (i) { return i.kind; }), ['fixed', 'saving', 'fixed']);
+
+    var months2 = { '2026-12': { txs: [{ type: 'income', category: '급여' }], fixedGroups: [] } };
+    C.renameCategoryRecords(months2, '급여', '월급', 'income');
+    eq('지난 기록: 수입 내역도 함께 바뀜', months2['2026-12'].txs[0].category, '월급');
+    eq('지난 기록: 없는 이름은 0건', JSON.stringify(C.renameCategoryRecords(months2, '없음', '있음', 'expense')), '{"txCount":0,"itemCount":0}');
+    eq('지난 기록: 값이 비면 아무것도 안 함', JSON.stringify(C.renameCategoryRecords(null, 'a', 'b', 'expense')), '{"txCount":0,"itemCount":0}');
+
+    /* --- 카테고리 드래그(원하는 자리로) */
+    var mv = C.moveCategoryTo({ settings: {} }, '식비', 2, 'expense');
+    eq('카테고리 드래그: 식비를 3번째로', mv.categories.slice(0, 4), ['생필품', '교통', '식비', '주거·공과금']);
+    eq('카테고리 드래그: 기타는 맨 끝', mv.categories[mv.categories.length - 1], '기타');
+    eq('카테고리 드래그: 맨 앞으로', C.moveCategoryTo({ settings: {} }, '구독', 0, 'expense').categories[0], '구독');
+    eq('카테고리 드래그: 끝으로 밀어도 기타 앞',
+      C.moveCategoryTo({ settings: {} }, '식비', 99, 'expense').categories.slice(-2), ['식비', '기타']);
+    eq('카테고리 드래그: 음수는 맨 앞', C.moveCategoryTo({ settings: {} }, '교육', -5, 'expense').categories[0], '교육');
+    eq('카테고리 드래그: 기타는 못 옮김', C.moveCategoryTo({ settings: {} }, '기타', 0, 'expense').reason, 'locked');
+    eq('카테고리 드래그: 수입도 됨',
+      C.moveCategoryTo({ settings: {} }, '급여', 2, 'income').categories, ['부수입', '이자', '급여', '기타수입']);
+    var same = C.moveCategoryTo({ settings: {} }, '식비', 0, 'expense');
+    eq('카테고리 드래그: 제자리면 그대로', [same.ok, same.from, same.to], [true, 0, 0]);
+
+    /* --- 계좌 드래그(같은 구분 안에서만) --- */
+    var accs = [
+      { id: 'b1', kind: 'bank' }, { id: 'c1', kind: 'card' },
+      { id: 'b2', kind: 'bank' }, { id: 'c2', kind: 'card' }, { id: 'b3', kind: 'bank' }
+    ];
+    eq('계좌 드래그: 통장 3 → 맨 앞',
+      C.moveAccountTo(accs, 'b3', 0).accounts.map(function (a) { return a.id; }), ['b3', 'b1', 'c1', 'b2', 'c2']);
+    eq('계좌 드래그: 통장 1 → 끝',
+      C.moveAccountTo(accs, 'b1', 2).accounts.map(function (a) { return a.id; }), ['c1', 'b2', 'c2', 'b3', 'b1']);
+    eq('계좌 드래그: 카드끼리만',
+      C.moveAccountTo(accs, 'c1', 1).accounts.map(function (a) { return a.id; }), ['b1', 'b2', 'c2', 'c1', 'b3']);
+    eq('계좌 드래그: 제자리면 moved=false', C.moveAccountTo(accs, 'c1', 0).moved, false);
+    eq('계좌 드래그: 없는 계좌는 그대로', [C.moveAccountTo(accs, 'zz', 0).ok, C.moveAccountTo(accs, 'zz', 0).accounts.length], [false, 5]);
+    eq('계좌 드래그: 큰 값은 같은 구분의 맨 끝',
+      C.moveAccountTo(accs, 'c1', 99).accounts.map(function (a) { return a.id; }), ['b1', 'b2', 'c2', 'c1', 'b3']);
+
+    /* --- 같은 내용인지 비교(클라우드) — 순서·이름이 다르면 다른 기록 */
+    var base = C.normalizeState({ months: { '2026-12': { txs: [{ id: 'x', type: 'expense', category: '식비', amount: 1000 }] } } });
+    var renamed = JSON.parse(JSON.stringify(base));
+    renamed.settings.expenseCategories = C.renameCategory(base.settings, '식비', '밥값', 'expense').categories;
+    C.renameCategoryRecords(renamed.months, '식비', '밥값', 'expense');
+    ok('이름 수정: 다른 기록으로 판단', CL.comparable(base) !== CL.comparable(renamed), 'same');
+    var moved2 = JSON.parse(JSON.stringify(base));
+    moved2.settings.expenseCategories = C.moveCategoryTo(base.settings, '식비', 3, 'expense').categories;
+    ok('카테고리 순서: 다른 기록으로 판단', CL.comparable(base) !== CL.comparable(moved2), 'same');
+    var sameOrder = JSON.parse(JSON.stringify(base));
+    ok('카테고리 순서: 그대로면 같은 기록', CL.comparable(base) === CL.comparable(sameOrder), 'diff');
+    var accsA = C.normalizeState({ accounts: [{ id: 'b1', kind: 'bank', name: 'A' }, { id: 'b2', kind: 'bank', name: 'B' }] });
+    var accsB = JSON.parse(JSON.stringify(accsA));
+    accsB.accounts = C.moveAccountTo(accsA.accounts, 'b2', 0).accounts;
+    ok('계좌 순서: 다른 기록으로 판단', CL.comparable(accsA) !== CL.comparable(accsB), 'same');
+    var doc = CL.makeDoc(renamed, { now: 1, deviceId: 'PC' });
+    eq('이름 수정: 클라우드 문서에 바뀐 이름', doc.state.settings.expenseCategories[0], '밥값');
+    eq('이름 수정: 클라우드 문서에 바뀐 내역', doc.state.months['2026-12'].txs[0].category, '밥값');
+  }
+
   function runAll() {
     try { run(); }
     catch (e) { results.push({ name: '계산 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) }); }
@@ -2074,6 +2185,10 @@
       .then(function () { runRecurringTransferTests(); })
       .catch(function (e) {
         results.push({ name: '반복 이체 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) });
+      })
+      .then(function () { runCategoryRenameTests(); })
+      .catch(function (e) {
+        results.push({ name: '카테고리 이름·드래그 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) });
       })
       .then(function () { return summaryOf(); });
   }
