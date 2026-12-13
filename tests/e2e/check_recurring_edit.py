@@ -266,6 +266,26 @@ def desktop(browser, base):
     done2 = items(page, 'done')
     check('이번 달 완료 줄 금액도 40,000원', len(done2) == 1 and '40,000원' in done2[0], done2)
 
+    # 6) 반복을 해제한 뒤 같은 이체를 다시 등록 — 완료 줄이 두 번 생기지 않고 그 줄을 다시 씀
+    page.click('.rt-rule-row [data-action="rt-rule-off"]')
+    page.wait_for_timeout(600)
+    check('해제하면 반복 규칙 0개', len(rules(page)) == 0, rules(page))
+    b5 = balances(page)
+    open_tab(page, 'monthly')
+    edit_transfer_row(page, '보험료 자동이체')
+    check('해제 뒤에는 다시 체크박스로 등록 가능', page.query_selector('#txRec') is not None, page.inner_text('#modalRoot')[:300])
+    page.check('#txRec')
+    page.wait_for_timeout(200)
+    page.select_option('#txRecDay', '18')
+    page.click('[data-action="tx-save"]')
+    page.wait_for_timeout(600)
+    check('다시 등록하면 규칙 1개', len(rules(page)) == 1, rules(page))
+    check('완료 줄은 여전히 1개(중복 없음)', len(plans(page, ym)) == 1, plans(page, ym))
+    check('이체 내역도 1건', len(transfer_txs(page, ym)) == 1, transfer_txs(page, ym))
+    open_tab(page, 'reserve')
+    check('다시 등록해도 잔액 그대로', balances(page) == b5, (b5, balances(page)))
+    check('통장 탭 완료 줄 1건', len(items(page, 'done')) == 1, items(page, 'done'))
+
     # 버전·콘솔
     page.click('[data-action="open-settings"]')
     page.wait_for_timeout(450)
