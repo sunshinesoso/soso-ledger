@@ -2832,7 +2832,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.6.19 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.6.20 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }
@@ -3517,7 +3517,8 @@
     C.fixedTotals(m).groups.forEach(function (g) {
       g.items.forEach(function (it) {
         if (!it.actual) return;
-        if ((C.fixedDayOfMonth(it.day, m.ym) || 1) === day.day) fixedItems.push({ name: it.name, amount: it.amount, group: fixedCategoryName(it), category: it.category });
+        /* 고정지출 항목의 금액은 actual(실지출) — amount가 아니라서 예전엔 -0원으로 보였습니다 */
+        if ((C.fixedDayOfMonth(it.day, m.ym) || 1) === day.day) fixedItems.push({ name: it.name, amount: it.actual, group: fixedCategoryName(it), category: it.category });
       });
     });
     var list = day.txs.map(function (t) {
