@@ -5,6 +5,7 @@
 
 - 앱 주소: <https://sunshinesoso.github.io/soso-ledger/>
 - 계산 테스트: <https://sunshinesoso.github.io/soso-ledger/tests/>
+- 화면(E2E) 테스트: `python3 tests/e2e/check_ui.py` (Playwright · 데스크톱+모바일), 배포본은 `python3 tests/e2e/check_ui.py --live`
 
 ## 기능
 

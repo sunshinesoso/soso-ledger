@@ -2153,3 +2153,6 @@ body[data-theme="chiikawa"] .lock-key.fn { background: #fff5f7; color: #a9848d; 
   .bill-sum.cards3 .bill-sum-item + .bill-sum-item { border-left: 0; border-top: 1px solid var(--line); }
   .acc-tools { justify-content: flex-start; }
 }
+
+/* 빈 안내 카드·글은 계좌 그리드 전체 폭으로 */
+.acc-grid > .empty-note { grid-column: 1 / -1; }
