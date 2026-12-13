@@ -1237,6 +1237,13 @@
     return norm;
   }
 
+  /* 결제수단·카드 이름을 비교할 키 — 청구일 목록에 있는 카드면 그 카드 이름,
+     목록에 없는 카드(삼성카드 등)는 이름을 그대로 다듬어 씁니다(이름이 정확히 같을 때만).
+     카드 계좌 이름과 결제수단이 같은데 청구일 설정에 없어 사용액이 0으로 보이던 문제를 막습니다. */
+  function cardMatchKey(method, cardBillingDays) {
+    return billingCardKey(method, cardBillingDays) || normalizeCardName(method);
+  }
+
   /* 카드 계좌의 그 달 사용액을 일반 지출과 고정지출로 나눠 냅니다.
      - tx: 결제수단이 그 카드인 지출 내역 합계
      - fixed: 그 카드로 나간 고정지출 실지출 합계 — 항목에 결제수단이 있으면 그 결제수단을 따르고,
@@ -1251,14 +1258,14 @@
     if (!name) return { tx: 0, fixed: 0, total: 0 };
     (m.txs || []).forEach(function (t) {
       if (!t || t.type !== 'expense') return;
-      if (billingCardKey(t.method, cardBillingDays) === name) tx += num(t.amount);
+      if (cardMatchKey(t.method, cardBillingDays) === name) tx += num(t.amount);
     });
     (m.fixedGroups || []).forEach(function (g) {
       if (!g) return;
       var groupName = normalizeCardName(g.name);
       (g.items || []).forEach(function (it) {
         if (!it || it.kind === 'saving') return;
-        var byItem = !!it.method && billingCardKey(it.method, cardBillingDays) === name;
+        var byItem = !!it.method && cardMatchKey(it.method, cardBillingDays) === name;
         var byGroup = !it.method && groupName === name;
         if (byItem || byGroup) fixed += num(it.actual);
       });
@@ -2087,7 +2094,7 @@
     bankPrepayments: bankPrepayments, prepayNet: prepayNet, cardBill: cardBill,
     installmentGroups: installmentGroups, installmentSummary: installmentSummary,
     accountTransfers: accountTransfers, transferNet: transferNet,
-    cardUsage: cardUsage, cardUsageDetail: cardUsageDetail, cardNameOf: cardNameOf,
+    cardUsage: cardUsage, cardUsageDetail: cardUsageDetail, cardNameOf: cardNameOf, cardMatchKey: cardMatchKey,
     accountIncomes: accountIncomes, incomeNet: incomeNet, accountMoves: accountMoves,
     accountExpenses: accountExpenses, expenseNet: expenseNet, methodMatchesAccount: methodMatchesAccount,
     INSTALLMENT_MONTHS: INSTALLMENT_MONTHS,

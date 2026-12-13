@@ -4412,12 +4412,12 @@
         var linkedBankId = accKind === 'card' && linkedEl ? String(linkedEl.value || '') : '';
         var editId = el.getAttribute('data-edit-id');
         var target = editId ? accountById(editId) : null;
-        /* 카드 결제일은 설정 → 카드별 청구일과 같은 값을 씀 */
+        /* 카드 결제일은 설정 → 카드별 청구일과 같은 값을 씀.
+           결제일을 비워 두어도 카드 이름은 목록에 등록해, 그 카드로 쓴 지출이 사용액에 잡히게 합니다. */
         if (accKind === 'card') {
           var days = C.normalizeCardBillingDays(state.settings.cardBillingDays);
           var cardKey = C.cardNameOf(an, days) || C.normalizeCardName(an);
-          if (billingDay) days[cardKey] = billingDay;
-          else if (days.hasOwnProperty(cardKey)) days[cardKey] = null;
+          days[cardKey] = billingDay || null;
           state.settings.cardBillingDays = days;
         }
         if (target) {

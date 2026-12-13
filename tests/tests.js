@@ -1471,6 +1471,15 @@
       [v17bank.linkedBankId, v17bank.adjustments.length, v17bank.prepayments.length], ['', 0, 0]);
     eq('v1.7 카드: 전월 사용액 = 일반 + 고정지출', C.cardUsageDetail(v17months['2026-11'], 'KB국민카드', v17days),
       { tx: 70000, fixed: 35000, total: 105000 });
+    var samsungMon = C.normalizeMonth('2026-11', {
+      txs: [{ id: 's1', date: '2026-11-05', type: 'expense', category: '식비', amount: 33000, method: '삼성카드' }],
+      fixedGroups: [{ id: 'sg', name: '통신', items: [{ id: 'si', name: '인터넷', actual: 22000, method: '삼성카드', category: '통신' }] }]
+    });
+    eq('v1.7 카드: 청구일 미설정 카드도 이름이 같으면 사용액에 잡힘',
+      C.cardUsageDetail(samsungMon, '삼성카드', v17days), { tx: 33000, fixed: 22000, total: 55000 });
+    eq('v1.7 카드: 이름이 다른 결제수단은 잡지 않음',
+      C.cardUsageDetail(samsungMon, '삼성카드', v17days).tx, 33000);
+    eq('v1.7 카드: 카드 비교 키', [C.cardMatchKey('삼성카드', v17days), C.cardMatchKey('KB국민카드', v17days)], ['삼성카드', '국민카드']);
     eq('v1.7 카드: 청구할인 합계', C.cardAdjustTotal(v17card, '2026-12'), 5000);
     eq('v1.7 카드: 다른 달 청구할인은 제외', C.cardAdjustTotal(v17card, '2027-01'), 0);
     eq('v1.7 카드: 선결제 합계(날짜의 달)', C.cardPrepayTotal(v17card, '2026-12'), 30000);
