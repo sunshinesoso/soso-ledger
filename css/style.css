@@ -2337,6 +2337,24 @@ body.is-dragging * { cursor: grabbing !important; }
 
 /* 내역 입력의 ‘매달 반복 이체에도 등록’ — 고정지출 등록과 같은 모양 */
 .tx-rec-block { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--surface-2); }
+/* 내역 입력의 ‘저축·도약계좌 합계에 포함’ (v1.7.5) — 반복 이체 칸과 같은 모양, 체크하면 민트로 */
+.tx-savings-block { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--surface-2); }
+.tx-savings-toggle { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; font-weight: 700; cursor: pointer; }
+.tx-savings-toggle input { width: 17px; height: 17px; accent-color: var(--primary); }
+.tx-savings-toggle.on span { color: var(--primary-ink); }
+.tx-savings-block .tx-hint { margin: 6px 0 0; padding: 0; background: transparent; border: 0; font-size: 10.5px; color: var(--muted); }
+/* 이체 줄의 ‘저축·도약 포함’ 표시 — 체크한 이체만 저축 합계에 들어간 것을 바로 알아보게 */
+.badge-savings {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--primary-soft);
+  color: var(--primary-ink);
+  margin-left: 5px;
+  white-space: nowrap;
+}
 .tx-rec-toggle { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; font-weight: 700; cursor: pointer; }
 .tx-rec-toggle input { width: 17px; height: 17px; accent-color: var(--primary); }
 .tx-rec-toggle.on span { color: var(--primary-ink); }

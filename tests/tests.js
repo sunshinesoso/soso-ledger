@@ -2279,6 +2279,151 @@
     eq('정렬: 샘플 입력순은 원래 순서', C.fixedSortItems(edu, 'input').map(function (x) { return x.id; }), edu.map(function (x) { return x.id; }));
   }
 
+  /* ================================================================ 저축성 이체 (v1.7.5)
+     직접 체크한 이체만 ‘저축·도약계좌’ 합계에 더하고, 이번 달 총 지출은 그대로인지 확인합니다.
+     받는 통장 이름(적금·저축·도약·청약)으로는 절대 자동으로 켜지지 않아야 합니다. */
+  function runSavingsTransferTests() {
+    var C = root.SosoCore;
+    var CL = root.SosoCloud;
+
+    var accounts = [
+      { id: 'acc-a', name: '생활비 통장', opening: 1000000 },
+      { id: 'acc-doyak', name: '청년도약계좌', opening: 0 },
+      { id: 'acc-sav', name: '적금 통장', opening: 0 }
+    ];
+    var base = C.normalizeState({
+      months: {
+        '2026-12': {
+          ym: '2026-12', salary: 5000000,
+          fixedGroups: [{
+            id: 'g1', name: '저축', items: [
+              { id: 'i1', name: '저축', expected: 600000, actual: 600000, category: '저축', kind: 'saving', day: 25 },
+              { id: 'i2', name: '청년도약계좌', expected: 500000, actual: 500000, category: '저축', kind: 'saving', day: 25 }
+            ]
+          }],
+          txs: [
+            { id: 't-food', date: '2026-12-03', type: 'expense', category: '식비', memo: '장보기', amount: 40000, method: '국민카드' },
+            { id: 't-doyak', date: '2026-12-25', type: 'transfer', from: 'acc-a', to: 'acc-doyak', amount: 300000, memo: '도약계좌' },
+            { id: 't-sav', date: '2026-12-26', type: 'transfer', from: 'acc-a', to: 'acc-sav', amount: 200000, memo: '적금' }
+          ]
+        }
+      },
+      accounts: accounts
+    });
+    var m = base.months['2026-12'];
+    var fixedSaving = 1100000;   /* 고정지출의 저축 600,000 + 청년도약 500,000 */
+
+    /* --- 통장 이름이 청년도약계좌·적금이어도 체크 전에는 합계에 안 들어감 */
+    ok('저축성 이체: 받는 통장이 청년도약계좌여도 자동으로 켜지지 않음', !m.txs[1].includeInSavings, m.txs[1]);
+    ok('저축성 이체: 받는 통장이 적금이어도 자동으로 켜지지 않음', !m.txs[2].includeInSavings, m.txs[2]);
+    eq('저축성 이체: 체크 전 저축 합계는 고정지출 저축만', C.savingTotal(m), fixedSaving);
+    eq('저축성 이체: 체크 전 저축성 이체 합계 0', C.savingsTransferTotal(m), 0);
+    eq('저축성 이체: 체크 전 이번 달 총 지출 = 고정 + 변동', C.monthSummary(m).totalExpense, fixedSaving + 40000);
+
+    /* --- 하나만 직접 체크하면 그 이체만 저축 합계에 더해짐 */
+    m.txs[1].includeInSavings = true;
+    var s1 = C.monthSummary(m);
+    eq('저축성 이체: 체크하면 저축 합계에 더해짐', s1.saving, fixedSaving + 300000);
+    eq('저축성 이체: 저축성 이체만 따로 센 금액', [s1.savingTransfer, C.savingsTransferTotal(m)], [300000, 300000]);
+    eq('저축성 이체: 이번 달 총 지출은 그대로', s1.totalExpense, fixedSaving + 40000);
+    eq('저축성 이체: 변동지출도 그대로', s1.variableExpense, 40000);
+    eq('저축성 이체: 이체 합계는 따로 셈', s1.transferTotal, 500000);
+    eq('저축성 이체: 두 통장 잔액은 예전처럼 반영', [
+      C.accountBalance(accounts[0], { months: base.months, accounts: accounts }),
+      C.accountBalance(accounts[1], { months: base.months, accounts: accounts })
+    ], [500000, 300000]);
+    eq('저축성 이체: 무지출 Day 판정은 그대로', C.calendarMonth(m, { today: '2026-12-31' })[25].noSpend, true);
+
+    /* --- 체크를 풀면 원래대로 (수정에서 끄는 경우) */
+    m.txs[1].includeInSavings = false;
+    eq('저축성 이체: 체크를 풀면 저축 합계에서 빠짐', C.savingTotal(m), fixedSaving);
+    eq('저축성 이체: 체크를 풀어도 총 지출은 그대로', C.monthSummary(m).totalExpense, fixedSaving + 40000);
+    m.txs[1].includeInSavings = true;
+    m.txs[2].includeInSavings = true;
+    eq('저축성 이체: 둘 다 체크하면 합쳐서 더해짐', C.savingTotal(m), fixedSaving + 500000);
+
+    /* --- 저장·불러오기·다른 구분과의 관계 */
+    var reloaded = C.normalizeMonth('2026-12', m);
+    eq('저축성 이체: 저장한 뒤 다시 불러와도 표시가 남음', reloaded.txs[1].includeInSavings, true);
+    eq('저축성 이체: 다시 불러와도 저축 합계 같음', C.savingTotal(reloaded), fixedSaving + 500000);
+    var off = C.normalizeMonth('2026-12', {
+      ym: '2026-12',
+      txs: [{ id: 'x', date: '2026-12-25', type: 'transfer', from: 'a', to: 'b', amount: 1000, includeInSavings: false }]
+    });
+    ok('저축성 이체: 끈 이체는 저장 파일에 빈 칸을 만들지 않음', !('includeInSavings' in off.txs[0]), off.txs[0]);
+    eq('저축성 이체: 끈 이체는 저축 합계 0', C.savingTotal(off), 0);
+    var expFlag = C.normalizeMonth('2026-12', {
+      ym: '2026-12',
+      txs: [{ id: 'e', date: '2026-12-25', type: 'expense', category: '식비', amount: 1000, includeInSavings: true }]
+    });
+    ok('저축성 이체: 지출·수입 내역에는 표시가 붙지 않음', !expFlag.txs[0].includeInSavings, expFlag.txs[0]);
+    var incomeFlag = C.normalizeMonth('2026-12', {
+      ym: '2026-12',
+      txs: [{ id: 'i', date: '2026-12-25', type: 'income', category: '급여', amount: 5000, includeInSavings: true }]
+    });
+    eq('저축성 이체: 수입은 저축 합계에 안 들어감', C.savingTotal(incomeFlag), 0);
+
+    /* --- 매달 반복 이체도 표시를 이어받음 */
+    function recState(flag) {
+      var st = C.normalizeState({
+        months: { '2026-12': { ym: '2026-12' }, '2027-01': { ym: '2027-01' } },
+        accounts: accounts
+      });
+      st.recurringTransfers.push({
+        id: 'rec-1', from: 'acc-a', to: 'acc-doyak', amount: 300000, memo: '도약',
+        day: 25, startYm: '2026-12', active: true, includeInSavings: flag
+      });
+      return st;
+    }
+    var stOn = recState(true);
+    C.ensureTransferPlans(stOn.months['2026-12'], stOn.recurringTransfers, '2026-12');
+    C.backfillTransferPlans(stOn.months, stOn.recurringTransfers, '2026-12');
+    eq('반복 저축 이체: 규칙의 표시가 예정 줄로 이어짐', stOn.months['2026-12'].transferPlans[0].includeInSavings, true);
+    eq('반복 저축 이체: 다음 달 예정 줄에도 이어짐', stOn.months['2027-01'].transferPlans[0].includeInSavings, true);
+    eq('반복 저축 이체: 예정만 있을 때는 저축 합계 0', C.savingTotal(stOn.months['2026-12']), 0);
+    var recTx = C.completeTransferPlan(stOn.months['2026-12'], stOn.months['2026-12'].transferPlans[0]);
+    ok('반복 저축 이체: 체크하면 만든 이체에 표시가 붙음', !!recTx && recTx.includeInSavings === true, recTx);
+    eq('반복 저축 이체: 완료하면 저축 합계에 더해짐', C.savingTotal(stOn.months['2026-12']), 300000);
+    eq('반복 저축 이체: 완료해도 총 지출은 그대로', C.monthSummary(stOn.months['2026-12']).totalExpense, 0);
+    eq('반복 저축 이체: 두 통장 잔액은 예전처럼', [
+      C.accountBalance(accounts[0], { months: stOn.months, accounts: accounts }),
+      C.accountBalance(accounts[1], { months: stOn.months, accounts: accounts })
+    ], [700000, 300000]);
+    C.reopenTransferPlan(stOn.months, stOn.months['2026-12'].transferPlans[0]);
+    eq('반복 저축 이체: 체크를 풀면 저축 합계도 되돌아감', C.savingTotal(stOn.months['2026-12']), 0);
+
+    var stOff = recState(false);
+    C.ensureTransferPlans(stOff.months['2026-12'], stOff.recurringTransfers, '2026-12');
+    ok('반복 저축 이체: 표시를 안 한 규칙은 예정 줄도 꺼짐', !stOff.months['2026-12'].transferPlans[0].includeInSavings);
+    var offTx = C.completeTransferPlan(stOff.months['2026-12'], stOff.months['2026-12'].transferPlans[0]);
+    ok('반복 저축 이체: 표시를 안 했으면 만든 이체도 포함 안 함', !!offTx && !offTx.includeInSavings, offTx);
+    eq('반복 저축 이체: 표시를 안 했으면 저축 합계 0', C.savingTotal(stOff.months['2026-12']), 0);
+    eq('반복 저축 이체: 저장·불러오기 뒤에도 규칙의 표시 유지',
+      C.normalizeState(JSON.parse(JSON.stringify(stOn))).recurringTransfers[0].includeInSavings, true);
+
+    /* --- 클라우드 비교 — 표시가 다르면 다른 기록, 예전 기록과는 같게 */
+    var plain = C.normalizeState({
+      months: { '2026-12': { ym: '2026-12', txs: [
+        { id: 'c1', date: '2026-12-25', type: 'transfer', from: 'a', to: 'b', amount: 1000, memo: '' }
+      ] } },
+      accounts: []
+    });
+    var flagged = JSON.parse(JSON.stringify(plain));
+    flagged.months['2026-12'].txs[0].includeInSavings = true;
+    ok('저축성 이체: 체크가 다르면 다른 기록으로 판단', CL.comparable(plain) !== CL.comparable(flagged), 'same');
+    var doc = CL.makeDoc(flagged, { now: 1000, deviceId: 'PC' });
+    ok('저축성 이체: 클라우드 문서에 표시가 실림', doc.state.months['2026-12'].txs[0].includeInSavings === true, doc.state.months['2026-12'].txs[0]);
+    eq('저축성 이체: 클라우드에서 받은 기록도 저축 합계에 들어감',
+      C.savingTotal(C.normalizeState(doc.state).months['2026-12']), 1000);
+    var ruleOn = C.normalizeState({ recurringTransfers: [
+      { id: 'r1', from: 'a', to: 'b', amount: 1000, day: 25, startYm: '2026-12' },
+      { id: 'r2', from: 'a', to: 'c', amount: 2000, day: 25, startYm: '2026-12', includeInSavings: true }
+    ] });
+    var ruleOff = JSON.parse(JSON.stringify(ruleOn));
+    ruleOff.recurringTransfers[1].includeInSavings = false;
+    ok('반복 저축 이체: 규칙의 표시가 다르면 다른 기록으로 판단', CL.comparable(ruleOn) !== CL.comparable(ruleOff), 'same');
+  }
+
   function runAll() {
     try { run(); }
     catch (e) { results.push({ name: '계산 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) }); }
@@ -2305,6 +2450,10 @@
       .then(function () { runFixedSortTests(); })
       .catch(function (e) {
         results.push({ name: '고정지출 정렬 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) });
+      })
+      .then(function () { runSavingsTransferTests(); })
+      .catch(function (e) {
+        results.push({ name: '저축성 이체 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) });
       })
       .then(function () { return summaryOf(); });
   }

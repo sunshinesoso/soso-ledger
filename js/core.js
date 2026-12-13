@@ -660,6 +660,10 @@
     if (type === 'transfer') {
       tx.from = String(o.from || '');
       tx.to = String(o.to || '');
+      /* 저축성 이체 (v1.7.5) — 사용자가 직접 체크한 이체만 ‘저축·도약계좌’ 합계에 들어갑니다.
+         받는 통장 이름(적금·저축·도약·청약)으로는 절대 자동으로 켜지 않습니다.
+         체크하지 않은 이체는 이 칸을 만들지 않아(없음 = 포함 안 함) 예전 기록·클라우드 비교가 그대로입니다. */
+      if (o.includeInSavings) tx.includeInSavings = true;
     }
     /* 수입 내역은 입금 통장(to)을 남깁니다 — 이체의 받는 계좌와 같은 칸을 씁니다.
        통장을 고르지 않은 수입은 칸을 만들지 않아 예전 저장 파일과도 그대로 맞습니다. */
@@ -865,6 +869,8 @@
         day: normalizeFixedDay(o.day),
         startYm: isYM(o.startYm) ? o.startYm : '',
         active: o.active === false ? false : true,
+        /* 매달 반복 이체로 만든 이체도 ‘저축·도약계좌 합계에 포함’을 그대로 이어받습니다(v1.7.5) */
+        includeInSavings: !!o.includeInSavings,
         createdAt: num(o.createdAt)
       };
       if (!rule.from || !rule.to || rule.from === rule.to) return null;
@@ -890,6 +896,7 @@
         memo: String(o.memo || ''),
         status: status,
         txId: status === 'done' ? String(o.txId || '') : '',
+        includeInSavings: !!o.includeInSavings,
         edited: !!o.edited
       };
     }).filter(function (p) { return !!p.date && p.amount > 0; });
@@ -929,6 +936,7 @@
       memo: String(rule.memo || ''),
       status: 'pending',
       txId: '',
+      includeInSavings: !!rule.includeInSavings,
       edited: false
     };
   }
@@ -1002,6 +1010,8 @@
       memo: String(p.memo || ''), amount: Math.abs(num(p.amount)), method: '',
       from: p.from, to: p.to, source: 'recurring'
     };
+    /* 이 줄이 저축성 이체면 만들어지는 이체 내역도 같은 표시를 달고 나옵니다(v1.7.5) */
+    if (p.includeInSavings) tx.includeInSavings = true;
     m.txs.push(tx);
     p.status = 'done';
     p.txId = tx.id;
@@ -1189,10 +1199,20 @@
       });
     });
     (m.txs || []).forEach(function (t) {
-      /* 이체는 저축이 아니므로 합계에서 빠집니다 */
-      if (t.type === 'expense' && t.category === '저축') sum += num(t.amount);
+      if (t.type === 'expense' && t.category === '저축') { sum += num(t.amount); return; }
+      /* 이체는 원래 저축이 아닙니다. 다만 사용자가 ‘저축·도약계좌 합계에 포함’을 직접 체크한
+         저축성 이체(v1.7.5)만 여기에 더합니다 — 지출 합계(totalExpense)에는 들어가지 않습니다. */
+      if (t.type === 'transfer' && t.includeInSavings) sum += num(t.amount);
     });
     return sum;
+  }
+
+  /* 저축성 이체(v1.7.5) — 체크된 이체만 모은 금액. KPI 카드의 작은 안내와 화면 확인에 씁니다. */
+  function savingsTransferTotal(month) {
+    var m = month || {};
+    return (m.txs || []).reduce(function (s, t) {
+      return s + ((t && t.type === 'transfer' && t.includeInSavings) ? num(t.amount) : 0);
+    }, 0);
   }
 
   /* ---------------------------------------------------------------- 월 요약 */
@@ -1224,6 +1244,7 @@
       totalExpense: totalExpense,
       transferTotal: transfer,
       saving: savingTotal(m),
+      savingTransfer: savingsTransferTotal(m),
       fixedRatio: salary > 0 ? (fixed.actual / salary) * 100 : 0,
       remaining: salary - fixed.actual,
       net: income - totalExpense,
@@ -2515,7 +2536,7 @@
     CLOUD_CONFIG_KEYS: CLOUD_CONFIG_KEYS,
     normalizeState: normalizeState, normalizeMonth: normalizeMonth,
     emptyMonth: emptyMonth,
-    fixedTotals: fixedTotals, savingTotal: savingTotal,
+    fixedTotals: fixedTotals, savingTotal: savingTotal, savingsTransferTotal: savingsTransferTotal,
     monthSummary: monthSummary, categoryBreakdown: categoryBreakdown,
     calendarMonth: calendarMonth, noSpendDays: noSpendDays,
     annualSummary: annualSummary,

@@ -527,6 +527,7 @@
           return {
             id: p.id, ruleId: p.ruleId, from: p.from, to: p.to, date: p.date,
             amount: p.amount, memo: p.memo, status: p.status, txId: p.txId,
+            includeInSavings: !!p.includeInSavings,
             edited: !!p.edited
           };
         }).sort(function (x, y) { return String(x.id).localeCompare(String(y.id)); });
@@ -536,7 +537,8 @@
     var recurring = rules.map(function (r) {
       return {
         id: r.id, from: r.from, to: r.to, amount: r.amount, memo: r.memo,
-        day: r.day, startYm: r.startYm, active: r.active !== false
+        day: r.day, startYm: r.startYm, active: r.active !== false,
+        includeInSavings: !!r.includeInSavings
       };
     }).sort(function (x, y) { return String(x.id).localeCompare(String(y.id)); });
     return JSON.stringify({

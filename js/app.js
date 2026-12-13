@@ -546,7 +546,7 @@
       rows.push({
         kind: 'tx', id: t.id, date: t.date, category: t.category, memo: t.memo || '',
         method: t.method || '', amount: t.amount, type: t.type, inst: t.inst || null,
-        from: t.from || '', to: t.to || ''
+        from: t.from || '', to: t.to || '', savings: !!t.includeInSavings
       });
     });
     var f = ui.filter;
@@ -565,6 +565,7 @@
       if (q) {
         var hay = [r.memo, r.method, r.category, r.group, C.instLabel(r.inst)].join(' ').toLowerCase();
         if (r.type === 'transfer') hay += ' ' + transferLabel(r);
+        if (r.savings) hay += ' 저축';
         if (r.type === 'income' && r.to) hay += ' ' + accountName(r.to);
         if (hay.indexOf(q) < 0) return false;
       }
@@ -597,7 +598,8 @@
           '<td class="date-cell tiny muted">' + esc(dateLabel) + '</td>' +
           '<td><span class="chip cat-이체">⇄ 이체</span></td>' +
           '<td class="memo-cell"><b class="tx-transfer-name">' + esc(transferLabel(r)) + '</b>' +
-          (r.memo ? ' <span class="tiny muted">' + esc(r.memo) + '</span>' : '') + '</td>' +
+          (r.memo ? ' <span class="tiny muted">' + esc(r.memo) + '</span>' : '') +
+          (r.savings ? '<span class="badge-savings">저축·도약 포함</span>' : '') + '</td>' +
           '<td class="tiny muted">이체</td>' +
           '<td class="num transfer">' + amt + '</td>' +
           '<td class="act-cell">' + actions + '</td>' +
@@ -666,7 +668,8 @@
       kpi('이번 달 수입', C.won(s.totalIncome), '원', '월급 기준'),
       kpi('이번 달 총 지출', C.won(s.totalExpense), '원', '고정 ' + C.won(s.fixedActual) + ' + 변동 ' + C.won(s.variableExpense)),
       kpi(p.month + '월 고정지출 비중', pctText(s.fixedRatio), '', '월급 ' + C.won(s.salary) + ' · 남은 ' + C.won(s.remaining), s.fixedRatio >= 100 ? 'kpi-danger' : ''),
-      kpi('저축·도약계좌', C.won(s.saving), '원', '저축 + 청년도약계좌', 'kpi-accent'),
+      kpi('저축·도약계좌', C.won(s.saving), '원', '저축 + 청년도약계좌' +
+        (s.savingTransfer > 0 ? ' · 이체 ' + C.won(s.savingTransfer) + '원 포함' : ''), 'kpi-accent'),
       '</section>',
       (s.transferTotal > 0
         ? '<div class="transfer-strip"><span class="tname">⇄ 이번 달 이체 ' + C.won(s.transferTotal) + '원</span>' +
@@ -2246,6 +2249,18 @@
       '<select id="txTo">' + accOptions(toId) + '</select></div>' +
       '</div>';
 
+    /* 저축성 이체 (v1.7.5) — 새 이체는 항상 꺼진 채로 열립니다.
+       받는 통장 이름에 적금·저축·도약·청약이 들어가도 자동으로 체크하지 않고,
+       사용자가 직접 체크한 이체만 ‘저축·도약계좌’ 카드에 더해집니다. */
+    var savingsVal = tx ? !!tx.includeInSavings : !!((d && d.includeInSavings) || o.includeInSavings);
+    var savingsField =
+      '<div class="field full tx-savings-block" id="txSavingsBlock"' + (isTransfer ? '' : ' hidden') + '>' +
+      '<label class="tx-savings-toggle' + (savingsVal ? ' on' : '') + '" for="txSavings">' +
+      '<input type="checkbox" id="txSavings" data-action="tx-savings-toggle"' + (savingsVal ? ' checked' : '') + '>' +
+      '<span>저축·도약계좌 합계에 포함</span></label>' +
+      '<div class="tx-hint tiny">통장 이름이 적금·도약이어도 <b>직접 체크해야</b> 합산되고, <b>이번 달 총 지출</b>에는 들어가지 않아요.</div>' +
+      '</div>';
+
     /* 매달 반복 이체 (v1.7.1) — 새 이체를 저장할 때만 보입니다.
        체크하면 그 달은 ‘이체 완료’로 기록되고, 다음 달부터 같은 날 ‘이체 예정(☐)’이 자동으로 생깁니다. */
     var recDaySel = C.normalizeFixedDay(String(date || '').slice(8, 10));
@@ -2348,6 +2363,7 @@
       '<div class="field"><label for="txDate">날짜</label><input id="txDate" type="date" value="' + esc(date) + '"></div>' +
       '<div class="field"><label for="txAmount">금액</label><input id="txAmount" type="text" inputmode="numeric" value="' + esc(amountVal) + '" placeholder="0"></div>' +
       transferField +
+      savingsField +
       recurringField +
       '<div class="field" id="txCatField"' + (isTransfer ? ' hidden' : '') + '><label for="txCat">카테고리</label><select id="txCat">' +
       cats.map(function (c) {
@@ -2381,7 +2397,8 @@
       type: typeEl ? typeEl.getAttribute('data-value') : 'expense',
       date: val('txDate'), amount: val('txAmount'), memo: val('txMemo'),
       method: txMethodValue(), category: val('txCat'),
-      from: val('txFrom'), to: val('txTo'), toAccount: val('txToAccount')
+      from: val('txFrom'), to: val('txTo'), toAccount: val('txToAccount'),
+      includeInSavings: !!(document.getElementById('txSavings') || {}).checked
     };
   }
 
@@ -2448,6 +2465,7 @@
     var isTransfer = next.type === 'transfer';
     var isIncome = next.type === 'income';
     if (!isTransfer) delete next.from;
+    if (!isTransfer) delete next.includeInSavings;
     if (!isTransfer && !isIncome) delete next.to;
     /* 수입인데 통장을 비웠으면 예전에 고른 통장을 지웁니다 */
     var clearTo = isIncome && !String(next.to || '');
@@ -2466,6 +2484,7 @@
     });
     if (!found) found = Object.assign({ id: id }, next);
     if (!isTransfer) delete found.from;
+    if (!isTransfer) delete found.includeInSavings;
     if ((!isTransfer && !isIncome) || clearTo) delete found.to;
     target.txs.push(found);
     return found;
@@ -2488,9 +2507,13 @@
       var to = toEl ? toEl.value : '';
       if (!from || !to) { toast('보내는 곳과 받는 곳을 골라 주세요'); return; }
       if (from === to) { toast('보내는 곳과 받는 곳이 같습니다. 다른 계좌를 골라 주세요'); return; }
+      /* ‘저축·도약계좌 합계에 포함’은 사용자가 직접 체크한 값만 씀니다(통장 이름으로 자동 판단하지 않음) */
+      var savEl = document.getElementById('txSavings');
+      var includeInSavings = !!(savEl && savEl.checked);
       var tPatch = {
         date: date, type: 'transfer', category: C.TRANSFER_CATEGORY, memo: memo,
-        amount: amount, method: '', from: from, to: to, source: 'manual'
+        amount: amount, method: '', from: from, to: to, source: 'manual',
+        includeInSavings: includeInSavings
       };
       /* ☑ 매달 반복 이체에도 등록 (v1.7.1) — 규칙을 만들고, 방금 저장한 이체를 이번 달 ‘이체 완료’로 묶습니다.
          v1.7.4: 이미 있는 이체를 수정하면서 처음 등록할 수도 있습니다(규칙을 새로 만들고 이 내역을 그대로 묶음). */
@@ -2504,6 +2527,10 @@
           makeRecurring = false;
           var lp = linkedRec.plan;
           lp.from = from; lp.to = to; lp.amount = amount; lp.memo = memo;
+          lp.includeInSavings = includeInSavings;
+          (state.recurringTransfers || []).forEach(function (r) {
+            if (r && r.id === lp.ruleId) r.includeInSavings = includeInSavings;
+          });
           if (String(lp.date).slice(0, 7) === date.slice(0, 7)) {
             lp.date = date;
           } else if (state.months[linkedRec.ym] && Array.isArray(state.months[linkedRec.ym].transferPlans)) {
@@ -2521,7 +2548,7 @@
             id: C.uid('rec'),
             from: from, to: to, amount: amount, memo: memo,
             day: C.normalizeFixedDay(dayElEdit ? dayElEdit.value : ''),
-            startYm: date.slice(0, 7), active: true, createdAt: Date.now()
+            startYm: date.slice(0, 7), active: true, includeInSavings: includeInSavings, createdAt: Date.now()
           };
           state.recurringTransfers = state.recurringTransfers || [];
           state.recurringTransfers.push(ruleEdit);
@@ -2532,6 +2559,7 @@
           var planEdit = (m.transferPlans || []).filter(function (p) { return p.ruleId === ruleEdit.id; })[0];
           if (planEdit) {
             planEdit.from = from; planEdit.to = to; planEdit.date = date; planEdit.amount = amount; planEdit.memo = memo;
+            planEdit.includeInSavings = includeInSavings;
             planEdit.status = 'done';
             planEdit.txId = id;
           }
@@ -2545,7 +2573,7 @@
             id: C.uid('rec'),
             from: from, to: to, amount: amount, memo: memo,
             day: C.normalizeFixedDay(dayEl ? dayEl.value : ''),
-            startYm: date.slice(0, 7), active: true, createdAt: Date.now()
+            startYm: date.slice(0, 7), active: true, includeInSavings: includeInSavings, createdAt: Date.now()
           };
           state.recurringTransfers.push(rule);
           /* 이번 달 줄을 만들고, 이미 열려 있는 뒤 달에도 예정 줄을 채웁니다 */
@@ -2554,6 +2582,7 @@
           var plan = (m.transferPlans || []).filter(function (p) { return p.ruleId === rule.id; })[0];
           if (plan) {
             plan.from = from; plan.to = to; plan.date = date; plan.amount = amount; plan.memo = memo;
+            plan.includeInSavings = includeInSavings;
             plan.status = 'done';
             plan.txId = newTx.id;
           }
@@ -2565,6 +2594,7 @@
       render();
       toast((id ? '이체 내역을 수정했어요'
         : '이체를 저장했어요 — 두 계좌 잔액에 반영했습니다') +
+        (includeInSavings ? ' · 저축·도약계좌에 포함' : '') +
         (makeRecurring ? ' · 매달 반복으로도 등록했어요' : ''), 3200);
       return;
     }
@@ -3524,7 +3554,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.7.4 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.7.5 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }
@@ -4991,6 +5021,9 @@
         if (trBlock) trBlock.hidden = !isTransfer;
         var trHint = document.getElementById('txTransferHint');
         if (trHint) trHint.hidden = !isTransfer;
+        /* 저축성 이체 체크는 이체에만 — 구분을 바꾸면 칸을 접어 두고, 체크값은 그대로 남겨 둡니다 */
+        var savF = document.getElementById('txSavingsBlock');
+        if (savF) savF.hidden = !isTransfer;
         /* 매달 반복 이체 등록은 이체에만 */
         var recF = document.getElementById('txRecBlock');
         if (recF) recF.hidden = !isTransfer;
@@ -5438,6 +5471,11 @@
         break;
       }
       case 'tx-rec-day': txRecTouched = true; break;
+      case 'tx-savings-toggle': {
+        var stgl = el.closest ? el.closest('.tx-savings-toggle') : null;
+        if (stgl) stgl.classList.toggle('on', !!el.checked);
+        break;
+      }
 
       case 'fixed-expected':
       case 'fixed-actual': {

@@ -366,7 +366,7 @@ def desktop(browser, base):
     page.wait_for_timeout(150)
     check('새로고침 뒤 카테고리 순서 유지', chip_names(page)[0] == '교육', chip_names(page))
     check('새로고침 뒤 이름 유지', chip_names(page)[1] == '밥값', chip_names(page))
-    check('설정에 버전 1.7.4', '버전 1.7.4' in page.inner_text('#modalRoot'), page.inner_text('#modalRoot')[-120:])
+    check('설정에 버전 1.7.5', '버전 1.7.5' in page.inner_text('#modalRoot'), page.inner_text('#modalRoot')[-120:])
     check('데스크톱 콘솔 오류 없음', not errs, errs[:4])
     ctx.close()
 
