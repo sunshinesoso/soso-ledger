@@ -377,7 +377,7 @@ def live(browser):
     page.click('[data-action="open-settings"]')
     page.wait_for_timeout(700)
     modal = page.inner_text('#modalRoot')
-    check('라이브 버전 1.7.3', '버전 1.7.3' in modal, modal[-200:])
+    check('라이브 버전 1.7.4', '버전 1.7.4' in modal, modal[-200:])
     page.click('[data-action="close-modal"]')
     page.wait_for_timeout(200)
     goto_fixed(page)

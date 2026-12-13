@@ -1106,6 +1106,29 @@
 
   function planBankName(id) { return accountName(id) || '삭제된 통장'; }
 
+  /* 어떤 이체 내역(txId)에 묶인 ‘이번 달 예정·완료’ 줄 — 달을 가리지 않고 찾습니다 (v1.7.4). */
+  function plansOfTx(txId) {
+    var out = [];
+    if (!txId) return out;
+    Object.keys(state.months).forEach(function (k) {
+      var mm = state.months[k];
+      ((mm && mm.transferPlans) || []).forEach(function (p) {
+        if (p && p.txId && String(p.txId) === String(txId)) out.push({ ym: k, plan: p });
+      });
+    });
+    return out;
+  }
+
+  /* 이 이체가 이미 살아 있는 반복 규칙에 묶여 있으면 그 규칙·줄을 돌려줍니다 (v1.7.4). */
+  function activeRecurringOfTx(txId) {
+    var hit = null;
+    plansOfTx(txId).forEach(function (x) {
+      var r = ruleById(x.plan.ruleId);
+      if (!hit && r && r.active !== false) hit = { ym: x.ym, plan: x.plan, rule: r };
+    });
+    return hit;
+  }
+
   /* 이번 달 예정 이체 한 줄 — ☐ 예정 · ☑ 완료 · 건너뜀 */
   function planRowHTML(p) {
     var rule = ruleById(p.ruleId);
@@ -2231,17 +2254,24 @@
       recDayOpts += '<option value="' + rd + '"' + (recDaySel === rd ? ' selected' : '') + '>매월 ' + rd + '일</option>';
     }
     recDayOpts += '<option value="last"' + (recDaySel === 'last' ? ' selected' : '') + '>매월 말일</option>';
-    var recurringField = isEdit ? '' :
+    /* 수정할 때도 보여 줍니다(v1.7.4) — 이미 반복 규칙에 묶인 이체면 같은 규칙을 또 만들지 않고 알려만 줍니다. */
+    var linkedRec = (isEdit && tx) ? activeRecurringOfTx(tx.id) : null;
+    var recurringField =
       '<div class="field full tx-rec-block" id="txRecBlock"' + (isTransfer ? '' : ' hidden') + '>' +
-      '<label class="tx-rec-toggle" for="txRec"><input type="checkbox" id="txRec" data-action="tx-rec-toggle">' +
-      '<span>매달 반복 이체에도 등록</span></label>' +
-      '<div class="tx-rec-body" id="txRecBody" hidden>' +
-      '<div class="form-grid">' +
-      '<div class="field"><label for="txRecDay">매달 이체 일자</label>' +
-      '<select id="txRecDay" data-action="tx-rec-day">' + recDayOpts + '</select></div>' +
-      '</div>' +
-      '<div class="tx-hint">저장하면 이번 달은 <b>이체 완료</b>로 기록되고, 다음 달이 열릴 때 같은 날 <b>이체 예정(☐)</b>으로 자동으로 생겨요. 체크하기 전에는 통장 잔액에 반영되지 않아요.</div>' +
-      '</div></div>';
+      (linkedRec
+        ? '<div class="tx-rec-linked" id="txRecLinked">✓ 이미 매달 반복 이체(<b>' +
+          esc(C.fixedDayLabel(linkedRec.rule.day) || '매월') + '</b>)로 등록되어 있어요</div>' +
+          '<div class="tx-hint">저장하면 바뀐 통장·금액·내용이 이번 달 반복 이체 줄에도 함께 반영돼요. 반복 자체를 멈추거나 날짜를 바꾸려면 통장 탭 맨 아래 <b>등록된 매달 반복 이체</b>의 <b>해제</b>·<b>수정</b>을 써 주세요.</div>'
+        : '<label class="tx-rec-toggle" for="txRec"><input type="checkbox" id="txRec" data-action="tx-rec-toggle">' +
+          '<span>매달 반복 이체에도 등록</span></label>' +
+          '<div class="tx-rec-body" id="txRecBody" hidden>' +
+          '<div class="form-grid">' +
+          '<div class="field"><label for="txRecDay">매달 이체 일자</label>' +
+          '<select id="txRecDay" data-action="tx-rec-day">' + recDayOpts + '</select></div>' +
+          '</div>' +
+          '<div class="tx-hint">저장하면 ' + (isEdit ? '이 내역은' : '이번 달은') + ' <b>이체 완료</b>로 기록되고, 다음 달이 열릴 때 같은 날 <b>이체 예정(☐)</b>으로 자동으로 생겨요. 체크하기 전에는 통장 잔액에 반영되지 않아요.</div>' +
+          '</div>') +
+      '</div>';
 
     /* 수입의 입금 통장 — 통장(bank)만 고를 수 있습니다(카드는 입금처가 아니에요).
        고르고 저장하면 그 통장 잔액에 + 금액이 자동으로 반영됩니다. */
@@ -2462,11 +2492,50 @@
         date: date, type: 'transfer', category: C.TRANSFER_CATEGORY, memo: memo,
         amount: amount, method: '', from: from, to: to, source: 'manual'
       };
-      /* ☑ 매달 반복 이체에도 등록 (v1.7.1) — 규칙을 만들고, 방금 저장한 이체를 이번 달 ‘이체 완료’로 묶습니다. */
+      /* ☑ 매달 반복 이체에도 등록 (v1.7.1) — 규칙을 만들고, 방금 저장한 이체를 이번 달 ‘이체 완료’로 묶습니다.
+         v1.7.4: 이미 있는 이체를 수정하면서 처음 등록할 수도 있습니다(규칙을 새로 만들고 이 내역을 그대로 묶음). */
       var recEl = document.getElementById('txRec');
-      var makeRecurring = !id && !!(recEl && recEl.checked);
+      var makeRecurring = !!(recEl && recEl.checked);
+      var linkedRec = id ? activeRecurringOfTx(id) : null;
       if (id) {
         updateTx(id, tPatch);
+        if (linkedRec) {
+          /* 이미 반복으로 묶인 이체 — 규칙은 그대로 두고 이번 달 줄만 고친 값으로 맞춥니다 */
+          makeRecurring = false;
+          var lp = linkedRec.plan;
+          lp.from = from; lp.to = to; lp.amount = amount; lp.memo = memo;
+          if (String(lp.date).slice(0, 7) === date.slice(0, 7)) {
+            lp.date = date;
+          } else if (state.months[linkedRec.ym] && Array.isArray(state.months[linkedRec.ym].transferPlans)) {
+            /* 날짜를 다른 달로 옮겼으면 예정 줄도 그 달로 함께 옮깁니다 */
+            state.months[linkedRec.ym].transferPlans = state.months[linkedRec.ym].transferPlans.filter(function (p) { return p !== lp; });
+            lp.date = date;
+            lp.id = C.transferPlanId(lp.ruleId, date.slice(0, 7));
+            if (!Array.isArray(m.transferPlans)) m.transferPlans = [];
+            if (!m.transferPlans.some(function (p) { return p && p.id === lp.id; })) m.transferPlans.push(lp);
+          }
+        }
+        if (makeRecurring) {
+          var dayElEdit = document.getElementById('txRecDay');
+          var ruleEdit = {
+            id: C.uid('rec'),
+            from: from, to: to, amount: amount, memo: memo,
+            day: C.normalizeFixedDay(dayElEdit ? dayElEdit.value : ''),
+            startYm: date.slice(0, 7), active: true, createdAt: Date.now()
+          };
+          state.recurringTransfers = state.recurringTransfers || [];
+          state.recurringTransfers.push(ruleEdit);
+          /* 예전에 해제한 규칙에 묶여 남아 있던 완료 줄이 있으면 새 규칙으로 다시 붙여 줄을 두 번 만들지 않습니다 */
+          plansOfTx(id).forEach(function (x) { x.plan.ruleId = ruleEdit.id; });
+          C.ensureTransferPlans(m, state.recurringTransfers, ruleEdit.startYm);
+          C.backfillTransferPlans(state.months, state.recurringTransfers, ruleEdit.startYm);
+          var planEdit = (m.transferPlans || []).filter(function (p) { return p.ruleId === ruleEdit.id; })[0];
+          if (planEdit) {
+            planEdit.from = from; planEdit.to = to; planEdit.date = date; planEdit.amount = amount; planEdit.memo = memo;
+            planEdit.status = 'done';
+            planEdit.txId = id;
+          }
+        }
       } else {
         var newTx = Object.assign({ id: C.uid('tx') }, tPatch);
         m.txs.push(newTx);
@@ -2494,9 +2563,9 @@
       setMonth(ensureMonth(ui.ym));
       closeModal();
       render();
-      toast((id ? '이체 내역을 수정했습니다'
-        : '이체를 저장했어요 — 두 계좌 잔액에 반영했습니다' +
-          (makeRecurring ? ' · 매달 반복으로도 등록했어요' : '')), 3200);
+      toast((id ? '이체 내역을 수정했어요'
+        : '이체를 저장했어요 — 두 계좌 잔액에 반영했습니다') +
+        (makeRecurring ? ' · 매달 반복으로도 등록했어요' : ''), 3200);
       return;
     }
 
@@ -3455,7 +3524,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.7.3 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.7.4 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }

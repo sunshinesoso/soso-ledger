@@ -300,7 +300,7 @@ def main():
         page.fill('#txAmount', '300000')
         page.click('#modalRoot [data-action="tx-save"]')
         page.wait_for_timeout(400)
-        check('이체 수정 토스트', '이체 내역을 수정했습니다' in toast_text(page), toast_text(page))
+        check('이체 수정 토스트', '이체 내역을 수정했어요' in toast_text(page), toast_text(page))
         open_tab(page, 'reserve')
         check('수정 후 보내는 곳 잔액', balance_of(page, '생활비 통장') == '950000', balance_of(page, '생활비 통장'))
         check('수정 후 받는 곳 잔액', balance_of(page, '카드값 통장') == '720000', balance_of(page, '카드값 통장'))
