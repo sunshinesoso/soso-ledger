@@ -158,6 +158,25 @@
     return { ok: true, name: n, categories: list };
   }
 
+  /* 카테고리 순서 바꾸기 (v1.7.0) — ◀ ▶ 로 한 칸씩 옵깁니다.
+     지울 수 없는 기본 카테고리(기타·기타수입)는 늘 맨 끝에 두고 그 자리로는 옮기지 않습니다. */
+  function moveCategory(raw, name, delta, kind) {
+    var income = kind === 'income';
+    var defs = income ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+    var last = income ? DEFAULT_INCOME_CATEGORY : DEFAULT_EXPENSE_CATEGORY;
+    var list = normalizeCategoryList(raw, defs, last);
+    var n = normalizeCategoryName(name);
+    var at = list.indexOf(n);
+    if (at < 0) return { ok: false, reason: 'missing', categories: list };
+    if (n === last) return { ok: false, reason: 'locked', categories: list };
+    var to = at + (delta < 0 ? -1 : 1);
+    /* 0 ~ (마지막-1) 사이에서만 움직입니다 — 기타는 제자리 */
+    if (to < 0 || to > list.length - 2) return { ok: false, reason: 'edge', categories: list };
+    list.splice(at, 1);
+    list.splice(to, 0, n);
+    return { ok: true, name: n, categories: list, from: at, to: to };
+  }
+
   /* ---------------------------------------------------------------- 숫자/날짜 */
   function num(v) {
     if (typeof v === 'number') return isFinite(v) ? v : 0;
@@ -527,8 +546,122 @@
     return kind === 'card' ? 'card' : 'bank';
   }
 
+  /* 청구할인·보정 (v1.7.0) — 카드 계좌에 달아 두고, 그 달(ym) 결제 예정액에서 뺍니다.
+     금액은‘차감’이라 음수로 보관합니다(5,000을 넣어도 -5,000). */
+  function normalizeAdjustments(raw) {
+    return (Array.isArray(raw) ? raw : []).map(function (a, i) {
+      var o = a || {};
+      var amt = num(o.amount);
+      if (amt > 0) amt = -amt;
+      return {
+        id: String(o.id || ('adj-' + (i + 1))),
+        ym: isYM(o.ym) ? o.ym : '',
+        amount: amt,
+        memo: String(o.memo || '')
+      };
+    }).filter(function (a) { return !!a.ym && a.amount !== 0; });
+  }
+
+  /* 선결제 (v1.7.0) — 통장에서 카드로 미리 넣은 돈. 일반 이체(type:'transfer')와 달리
+     카드 계좌에 붙여 두어, 그 통장 잔액에서 -되고 그 달 카드 결제 예정액에서도 -됩니다. */
+  function normalizePrepayments(raw) {
+    return (Array.isArray(raw) ? raw : []).map(function (p, i) {
+      var o = p || {};
+      return {
+        id: String(o.id || ('prep-' + (i + 1))),
+        date: String(o.date || '').slice(0, 10),
+        bankId: String(o.bankId || ''),
+        amount: Math.abs(num(o.amount)),
+        memo: String(o.memo || '')
+      };
+    }).filter(function (p) { return !!p.date && p.amount > 0; });
+  }
+
+  /* 그 달(ym)에 이 카드에 넣은 청구할인·보정 차감 합계 (양수) */
+  function cardAdjustTotal(acc, ym) {
+    var key = String(ym || '');
+    return (acc && Array.isArray(acc.adjustments) ? acc.adjustments : []).reduce(function (s, a) {
+      if (!a || a.ym !== key) return s;
+      return s + Math.abs(num(a.amount));
+    }, 0);
+  }
+
+  /* 그 달(ym)에 이 카드로 넣은 선결제 합계 (양수) */
+  function cardPrepayTotal(acc, ym) {
+    var key = String(ym || '');
+    return (acc && Array.isArray(acc.prepayments) ? acc.prepayments : []).reduce(function (s, p) {
+      if (!p || String(p.date || '').slice(0, 7) !== key) return s;
+      return s + Math.abs(num(p.amount));
+    }, 0);
+  }
+
+  /* 한 통장에서 카드로 나간 선결제 — 잔액·입출금 목록에 반영합니다. 날짜순. */
+  function bankPrepayments(accounts, bankId) {
+    var id = String(bankId || '');
+    var out = [];
+    if (!id) return out;
+    (Array.isArray(accounts) ? accounts : []).forEach(function (a) {
+      if (!a || a.kind !== 'card') return;
+      (Array.isArray(a.prepayments) ? a.prepayments : []).forEach(function (p) {
+        if (!p || String(p.bankId || '') !== id) return;
+        out.push({
+          id: p.id, date: String(p.date || '').slice(0, 10), amount: Math.abs(num(p.amount)),
+          memo: p.memo || '', cardId: a.id, cardName: a.name || ''
+        });
+      });
+    });
+    out.sort(function (x, y) { return String(x.date).localeCompare(String(y.date)); });
+    return out;
+  }
+
+  /* 선결제로 통장 잔액에서 빠진 합계 (양수) */
+  function prepayNet(accounts, bankId) {
+    return bankPrepayments(accounts, bankId).reduce(function (s, p) { return s + p.amount; }, 0);
+  }
+
+  /* 한 카드의 그 달 청구서 — 전월 사용액(일반+고정지출)에서 선결제·청구할인을 뺀 최종 출금 예정액.
+     opts: { months, ym, cardBillingDays } */
+  function cardBill(acc, opts) {
+    var o = opts || {};
+    var months = (o.months && typeof o.months === 'object') ? o.months : {};
+    var ym = isYM(o.ym) ? o.ym : '';
+    var prevKey = ym ? prevYM(ym) : '';
+    var prev = (prevKey && months[prevKey]) || { txs: [], fixedGroups: [] };
+    var usage = cardUsageDetail(prev, acc && acc.name, o.cardBillingDays);
+    var prepay = cardPrepayTotal(acc, ym);
+    var adjust = cardAdjustTotal(acc, ym);
+    var raw = usage.total - prepay - adjust;
+    return {
+      ym: ym,
+      prevYm: prevKey,
+      usage: usage,
+      prepay: prepay,
+      adjust: adjust,
+      raw: raw,
+      due: Math.max(0, raw)
+    };
+  }
+
   function accountKindLabel(kind) {
     return ACCOUNT_KIND_LABEL[normalizeAccountKind(kind)];
+  }
+
+  /* 계좌 순서 바꾸기 (v1.7.0) — 같은 구분(통장끼리 · 카드끼리) 안에서만 한 칸씩 옵깁니다.
+     화면(통장·카드 탭)과 결제수단 목록이 이 순서를 그대로 따릅니다. */
+  function moveAccount(accounts, id, delta) {
+    var list = (Array.isArray(accounts) ? accounts : []).slice();
+    var at = -1;
+    list.forEach(function (a, i) { if (at < 0 && a && a.id === id) at = i; });
+    if (at < 0) return { ok: false, accounts: list };
+    var kind = normalizeAccountKind(list[at].kind);
+    var dir = delta < 0 ? -1 : 1;
+    var to = at + dir;
+    while (to >= 0 && to < list.length && normalizeAccountKind(list[to] && list[to].kind) !== kind) to += dir;
+    if (to < 0 || to >= list.length) return { ok: false, accounts: list };
+    var tmp = list[at];
+    list[at] = list[to];
+    list[to] = tmp;
+    return { ok: true, accounts: list, from: at, to: to };
   }
 
   function normalizeAssets(a) {
@@ -588,6 +721,11 @@
         kind: normalizeAccountKind(o.kind),
         opening: num(o.opening),
         color: o.color || '',
+        /* 카드 — 연결 출금 통장, 청구할인·보정, 선결제 (v1.7.0).
+           통장 계좌에는 이 칸을 만들지 않아 저장 파일이 불필요하게 커지지 않습니다. */
+        linkedBankId: o.kind === 'card' ? String(o.linkedBankId || '') : '',
+        adjustments: o.kind === 'card' ? normalizeAdjustments(o.adjustments) : [],
+        prepayments: o.kind === 'card' ? normalizePrepayments(o.prepayments) : [],
         entries: (Array.isArray(o.entries) ? o.entries : []).map(function (e, ei) {
           return {
             id: e.id || 'entry-' + i + '-' + ei,
@@ -969,9 +1107,10 @@
     return accountExpenses(months, acc).reduce(function (s, e) { return s + e.amount; }, 0);
   }
 
-  /* 계좌의 모든 입출금 내역 — 직접 기록한 입출금(entry) + 이체 + 수입 입금 + 결제 지출을 한 목록으로.
-     금액은 통장 입장에서 + (들어옴) / - (나감) 이고, 최근 날짜가 먼저 옵니다. */
-  function accountMoves(acc, months) {
+  /* 계좌의 모든 입출금 내역 — 직접 기록한 입출금(entry) + 이체 + 수입 입금 + 결제 지출 + 카드 선결제를 한 목록으로.
+     금액은 통장 입장에서 + (들어옴) / - (나감) 이고, 최근 날짜가 먼저 옵니다.
+     accounts 를 넘기면 그 통장에서 카드로 나간 선결제도 함께 보여 줍니다. */
+  function accountMoves(acc, months, accounts) {
     var a = acc || {};
     var out = [];
     (a.entries || []).forEach(function (e) {
@@ -1001,6 +1140,15 @@
         amount: -e.amount, kind: 'expense', dir: 'out', fixed: e.fixed, group: e.group
       });
     });
+    /* 카드 선결제 — 통장에서 카드로 미리 넣은 돈 */
+    if (accounts && a.kind !== 'card') {
+      bankPrepayments(accounts, a.id).forEach(function (p) {
+        out.push({
+          id: p.id, date: p.date, memo: p.memo || ('선결제 · ' + p.cardName),
+          amount: -p.amount, kind: 'prepay', dir: 'out', cardId: p.cardId, cardName: p.cardName
+        });
+      });
+    }
     out.sort(function (x, y) {
       var d = String(y.date).localeCompare(String(x.date));
       if (d !== 0) return d;
@@ -1023,6 +1171,8 @@
       bal += incomeNet(o.months, a.id);
       if (a.kind !== 'card') bal -= expenseNet(o.months, a);
     }
+    /* 카드 선결제로 그 통장에서 나간 돈 */
+    if (o.accounts && a.kind !== 'card') bal -= prepayNet(o.accounts, a.id);
     if (o.cardUsage) bal -= Math.abs(num(o.cardUsage));
     return bal;
   }
@@ -1058,6 +1208,11 @@
           amount: -e.amount,
           memo: '지출' + (e.memo ? ' · ' + e.memo : (e.category ? ' · ' + e.category : ''))
         });
+      });
+    }
+    if (o.accounts && a.kind !== 'card') {
+      bankPrepayments(o.accounts, a.id).forEach(function (p) {
+        moves.push({ date: p.date, amount: -p.amount, memo: '선결제 · ' + (p.cardName || '카드') });
       });
     }
     moves.sort(function (x, y) { return String(x.date).localeCompare(String(y.date)); });
@@ -1114,6 +1269,61 @@
   /* 그 달 그 카드 사용액 합계(일반 지출 + 고정지출) */
   function cardUsage(month, cardName, cardBillingDays) {
     return cardUsageDetail(month, cardName, cardBillingDays).total;
+  }
+
+  /* 할부 모아보기 (v1.7.0) — 여러 달에 나누어 담긴 할부 내역을 한 묶음으로 모읍니다.
+     같은 할부는 inst.id 로 묶고, 예전 기록처럼 id가 없으면 결제수단·내용·개월·총액으로 묶습니다. */
+  function installmentGroups(months) {
+    var map = {};
+    var out = [];
+    Object.keys(months || {}).sort().forEach(function (key) {
+      if (!isYM(key)) return;
+      var m = months[key] || {};
+      (m.txs || []).forEach(function (t) {
+        if (!t || !t.inst || num(t.inst.of) <= 1) return;
+        var instId = String(t.inst.id || '');
+        var k = instId ? ('id:' + instId)
+          : ['x', t.method || '', t.memo || '', num(t.inst.of), num(t.inst.total)].join('|');
+        var g = map[k];
+        if (!g) {
+          g = {
+            key: k, name: String(t.memo || t.category || '할부'), method: String(t.method || ''),
+            of: num(t.inst.of), total: num(t.inst.total), items: []
+          };
+          map[k] = g;
+          out.push(g);
+        }
+        g.items.push({ id: t.id, ym: key, date: t.date, n: num(t.inst.n), amount: num(t.amount) });
+      });
+    });
+    out.forEach(function (g) {
+      g.items.sort(function (a, b) { return a.n - b.n || String(a.ym).localeCompare(String(b.ym)); });
+    });
+    return out;
+  }
+
+  /* 그 달(ym) 기준 할부 현황 — 그 달 회차·월 납입액·남은 횟수와 금액 */
+  function installmentSummary(months, ym) {
+    var target = isYM(ym) ? ym : '';
+    return installmentGroups(months).map(function (g) {
+      var cur = null, upto = null;
+      g.items.forEach(function (it) {
+        if (target && it.ym === target && (!cur || it.n > cur.n)) cur = it;
+        if (!target || it.ym <= target) { if (!upto || it.n > upto.n) upto = it; }
+      });
+      var used = cur || upto;
+      var n = used ? used.n : 0;
+      var monthly = g.items.length ? g.items[g.items.length - 1].amount : Math.round(g.total / g.of);
+      var remainingCount = Math.max(0, g.of - n);
+      var remainingAmount = g.items.filter(function (it) { return it.n > n; })
+        .reduce(function (s, it) { return s + it.amount; }, 0);
+      return {
+        key: g.key, name: g.name, method: g.method, of: g.of, total: g.total,
+        n: n || (g.items.length ? g.items[0].n : 1), current: !!cur,
+        monthly: monthly, remainingCount: remainingCount, remainingAmount: remainingAmount,
+        done: n >= g.of
+      };
+    });
   }
 
   function netWorth(assets) {
@@ -1866,10 +2076,16 @@
     getIncomeCategories: getIncomeCategories,
     addCategory: addCategory,
     removeCategory: removeCategory,
+    moveCategory: moveCategory,
     FIXED_CATEGORY: FIXED_CATEGORY,
     TX_TYPES: TX_TYPES, TRANSFER_CATEGORY: TRANSFER_CATEGORY,
     ACCOUNT_KINDS: ACCOUNT_KINDS, ACCOUNT_KIND_LABEL: ACCOUNT_KIND_LABEL,
     normalizeAccountKind: normalizeAccountKind, accountKindLabel: accountKindLabel,
+    moveAccount: moveAccount,
+    normalizeAdjustments: normalizeAdjustments, normalizePrepayments: normalizePrepayments,
+    cardAdjustTotal: cardAdjustTotal, cardPrepayTotal: cardPrepayTotal,
+    bankPrepayments: bankPrepayments, prepayNet: prepayNet, cardBill: cardBill,
+    installmentGroups: installmentGroups, installmentSummary: installmentSummary,
     accountTransfers: accountTransfers, transferNet: transferNet,
     cardUsage: cardUsage, cardUsageDetail: cardUsageDetail, cardNameOf: cardNameOf,
     accountIncomes: accountIncomes, incomeNet: incomeNet, accountMoves: accountMoves,

@@ -1440,6 +1440,116 @@
     ok('정규화: 클라우드 설정', nc.settings.cloud.enabled === true && nc.settings.cloud.config.projectId === 'p' && nc.settings.cloud.includeKeys === true, nc.settings.cloud);
     ok('정규화: 클라우드 설정 기본값', C.normalizeState({}).settings.cloud.enabled === false && C.normalizeState({}).settings.cloud.config === null);
 
+    /* ================================================== v1.7.0 통장·카드 탭
+       카드 탭: 결제 예정 · 선결제 · 청구할인 · 할부 모아보기, 순서 바꾸기 */
+    var v17days = C.normalizeCardBillingDays({ '국민카드': 25 });
+    var v17months = {
+      '2026-11': C.normalizeMonth('2026-11', {
+        txs: [
+          { id: 't1', date: '2026-11-03', type: 'expense', category: '식비', amount: 50000, method: '국민카드' },
+          { id: 't2', date: '2026-11-10', type: 'expense', category: '생필품', amount: 20000, method: 'KB국민카드' },
+          { id: 't3', date: '2026-11-15', type: 'expense', category: '식비', amount: 30000, method: '현금' }
+        ],
+        fixedGroups: [{ id: 'g1', name: '통신', items: [{ id: 'i1', name: '휴대폰', actual: 35000, method: '국민카드', category: '통신' }] }]
+      })
+    };
+    var v17state = C.normalizeState({
+      months: v17months,
+      accounts: [
+        { id: 'bank1', name: '카드결제 통장', kind: 'bank', opening: 1500000, entries: [] },
+        {
+          id: 'card1', name: 'KB국민카드', kind: 'card', opening: 0, entries: [], linkedBankId: 'bank1',
+          adjustments: [{ id: 'a1', ym: '2026-12', amount: -5000, memo: '통신비 할인' }],
+          prepayments: [{ id: 'p1', date: '2026-12-24', bankId: 'bank1', amount: 30000, memo: '미리 넣기' }]
+        }
+      ]
+    });
+    var v17card = v17state.accounts[1], v17bank = v17state.accounts[0];
+    eq('v1.7 카드: 연결 통장·청구할인·선결제가 저장됨',
+      [v17card.linkedBankId, v17card.adjustments.length, v17card.prepayments.length], ['bank1', 1, 1]);
+    eq('v1.7 통장: 카드용 칸은 만들지 않음',
+      [v17bank.linkedBankId, v17bank.adjustments.length, v17bank.prepayments.length], ['', 0, 0]);
+    eq('v1.7 카드: 전월 사용액 = 일반 + 고정지출', C.cardUsageDetail(v17months['2026-11'], 'KB국민카드', v17days),
+      { tx: 70000, fixed: 35000, total: 105000 });
+    eq('v1.7 카드: 청구할인 합계', C.cardAdjustTotal(v17card, '2026-12'), 5000);
+    eq('v1.7 카드: 다른 달 청구할인은 제외', C.cardAdjustTotal(v17card, '2027-01'), 0);
+    eq('v1.7 카드: 선결제 합계(날짜의 달)', C.cardPrepayTotal(v17card, '2026-12'), 30000);
+    var v17bill = C.cardBill(v17card, { months: v17state.months, ym: '2026-12', cardBillingDays: v17days });
+    eq('v1.7 카드: 최종 출금 예정 = 사용액 - 선결제 - 청구할인',
+      [v17bill.usage.total, v17bill.prepay, v17bill.adjust, v17bill.due], [105000, 30000, 5000, 70000]);
+    var v17over = C.cardBill({
+      name: 'KB국민카드', kind: 'card',
+      adjustments: [{ id: 'x', ym: '2026-12', amount: -200000 }]
+    }, { months: v17state.months, ym: '2026-12', cardBillingDays: v17days });
+    eq('v1.7 카드: 차감이 더 크면 0원으로 보여 줌', [v17over.raw, v17over.due], [-95000, 0]);
+    eq('v1.7 통장: 선결제만큼 잔액이 줄어듦',
+      C.accountBalance(v17bank, { months: v17state.months, accounts: v17state.accounts }), 1470000);
+    eq('v1.7 통장: 선결제를 빼지 않으면 예전 그대로',
+      C.accountBalance(v17bank, { months: v17state.months }), 1500000);
+    var v17moves = C.accountMoves(v17bank, v17state.months, v17state.accounts);
+    ok('v1.7 통장: 입출금 목록에 선결제가 보임', v17moves.some(function (m) {
+      return m.kind === 'prepay' && m.amount === -30000 && m.cardId === 'card1';
+    }), v17moves);
+    var v17series = C.accountSeries(v17bank, { months: v17state.months, accounts: v17state.accounts });
+    eq('v1.7 통장: 잔액 시계열에도 선결제 반영',
+      v17series[v17series.length - 1].balance, 1470000);
+
+    /* 할부 모아보기 */
+    function instTx(id, date, n, of, amount, memo) {
+      return { id: id, date: date, type: 'expense', category: '생필품', memo: memo, amount: amount, method: '국민카드',
+        inst: { id: 'inst-nb', n: n, of: of, total: 1815000 } };
+    }
+    var v17instMonths = {};
+    var v17base = C.parseYM('2026-11');
+    for (var vn = 1; vn <= 14; vn++) {
+      var vk = C.addMonths('' + v17base.year + '-' + C.pad2(v17base.month), vn - 1);
+      v17instMonths[vk] = C.normalizeMonth(vk, {
+        txs: [instTx('ins-' + vn, C.dateStr(vk, vn === 1 ? 10 : 14), vn, 14, 129700, '노트북')]
+      });
+    }
+    var v17inst = C.installmentSummary(v17instMonths, '2026-12')[0];
+    eq('v1.7 할부: 그 달 회차·월 납입액', [v17inst.n, v17inst.of, v17inst.monthly], [2, 14, 129700]);
+    eq('v1.7 할부: 남은 횟수·금액', [v17inst.remainingCount, v17inst.remainingAmount], [12, 1556400]);
+    eq('v1.7 할부: 진행 중 표시', v17inst.done, false);
+    var v17done = C.installmentSummary({
+      '2027-01': C.normalizeMonth('2027-01', { txs: [instTx('d1', '2027-01-14', 3, 3, 10000, '코트')] })
+    }, '2027-02')[0];
+    eq('v1.7 할부: 회차가 끝난 할부는 완료', [v17done.remainingCount, v17done.done], [0, true]);
+
+    /* 순서 바꾸기 */
+    var mvList = ['식비', '생활', '기타'];
+    eq('v1.7 카테고리 순서: ◀', C.moveCategory(mvList, '생활', -1, 'expense').categories, ['생활', '식비', '기타']);
+    eq('v1.7 카테고리 순서: ▶', C.moveCategory(mvList, '식비', 1, 'expense').categories, ['생활', '식비', '기타']);
+    eq('v1.7 카테고리 순서: 기타는 움직이지 않음',
+      [C.moveCategory(mvList, '기타', -1, 'expense').ok, C.moveCategory(mvList, '기타', 1, 'expense').ok], [false, false]);
+    eq('v1.7 카테고리 순서: 맨 끝으로는 못 감', C.moveCategory(mvList, '생활', 1, 'expense').ok, false);
+    eq('v1.7 카테고리 순서: 수입 카테고리도 같은 규칙',
+      C.moveCategory(['급여', '부수입', '기타수입'], '급여', 1, 'income').categories, ['부수입', '급여', '기타수입']);
+    var mvAccs = [{ id: 'b1', name: '통장A', kind: 'bank' }, { id: 'c1', name: '카드A', kind: 'card' },
+      { id: 'b2', name: '통장B', kind: 'bank' }, { id: 'c2', name: '카드B', kind: 'card' }];
+    eq('v1.7 계좌 순서: 통장끼리만 자리 바꿈',
+      C.moveAccount(mvAccs, 'b1', 1).accounts.map(function (a) { return a.id; }), ['b2', 'c1', 'b1', 'c2']);
+    eq('v1.7 계좌 순서: 카드끼리도',
+      C.moveAccount(mvAccs, 'c2', -1).accounts.map(function (a) { return a.id; }), ['b1', 'c2', 'b2', 'c1']);
+    eq('v1.7 계좌 순서: 끝에서는 그대로', C.moveAccount(mvAccs, 'b1', -1).ok, false);
+
+    /* 클라우드 동기화 — 새 칸도 비교·저장에 포함 */
+    var v17a = C.normalizeState({ months: v17months, accounts: v17state.accounts });
+    var v17b = C.normalizeState({ months: v17months, accounts: v17state.accounts });
+    v17b.accounts[1].linkedBankId = '';
+    eq('v1.7 클라우드: 연결 통장이 다르면 다른 기록', CL.sameData(v17a, v17b), false);
+    var v17c = C.normalizeState({ months: v17months, accounts: v17state.accounts });
+    v17c.accounts[1].adjustments = [];
+    eq('v1.7 클라우드: 청구할인이 다르면 다른 기록', CL.sameData(v17a, v17c), false);
+    var v17d = C.normalizeState({ months: v17months, accounts: v17state.accounts });
+    v17d.accounts[1].prepayments = [];
+    eq('v1.7 클라우드: 선결제가 다르면 다른 기록', CL.sameData(v17a, v17d), false);
+    var v17doc = CL.makeDoc(v17a, { now: 100, deviceId: 'PC' });
+    eq('v1.7 클라우드: 새 칸이 올릴 문서에 들어감',
+      [v17doc.state.accounts[1].linkedBankId, v17doc.state.accounts[1].adjustments.length,
+        v17doc.state.accounts[1].prepayments.length], ['bank1', 1, 1]);
+    eq('v1.7 클라우드: 같은 내용은 same', CL.planMerge(v17a, CL.makeDoc(v17a, { now: 500 }), { sample: C.sampleState() }).action, 'same');
+
     return summaryOf();
   }
 

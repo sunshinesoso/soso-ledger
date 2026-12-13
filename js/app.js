@@ -22,8 +22,9 @@
     { id: 'fixed', label: '고정지출' },
     { id: 'annual', label: '연간 통합' },
     { id: 'calendar', label: '캘린더' },
-    { id: 'reserve', label: '예비비' },
-    { id: 'assets', label: '자산관리' }
+    { id: 'reserve', label: '통장' },
+    { id: 'assets', label: '자산관리' },
+    { id: 'card', label: '카드' }
   ];
 
   var THEME_NAME = { mint: 'Mint', gray: 'Gray', pink: 'Pink', chiikawa: '치이카와' };
@@ -221,7 +222,7 @@
     } catch (e) { /* file:// 등에서는 주소만 바뀌지 않고 동작에는 지장 없음 */ }
   }
 
-  /* 빠른 입력의 결제수단 기본값 — 예비비 탭의 카드·통장 목록(txMethodOptions)과 맞춥니다.
+  /* 빠른 입력의 결제수단 기본값 — 통장·카드 탭의 카드·통장 목록(txMethodOptions)과 맞춥니다.
      · 지난번에 고른 값이 목록에 있으면 그 값
      · 목록에 없는 이름이면 ‘직접 입력...’ 상태로 그 값을 살림
      · 저장된 값이 없으면 설정의 기본 결제수단(목록에 있을 때), 없으면 목록 첫 항목
@@ -240,7 +241,7 @@
       if (hit) return { method: hit, methodCustom: '', customOn: false };
       return { method: saved, methodCustom: saved, customOn: true };
     }
-    /* 설정의 기본 결제수단은 목록에 있을 때만 쓰고, 없으면 목록 첫 항목(예비비 카드→통장→현금) */
+    /* 설정의 기본 결제수단은 목록에 있을 때만 쓰고, 없으면 목록 첫 항목(카드→통장→현금) */
     var def = String(state.settings.defaultMethod || '').trim();
     if (def) {
       var defHit = C.matchMethodName(def, names);
@@ -506,7 +507,7 @@
   function accUsage(acc, ym) { return accUsageDetail(acc, ym).total; }
 
   function accBalance(acc, ym) {
-    return C.accountBalance(acc, { months: state.months, cardUsage: accUsage(acc, ym) });
+    return C.accountBalance(acc, { months: state.months, accounts: state.accounts, cardUsage: accUsage(acc, ym) });
   }
 
   function accountOptionLabel(acc) {
@@ -742,7 +743,7 @@
     return rank.map(function (k) { return map[k]; });
   }
 
-  /* 결제 수단 이름 — 예비비 탭 계좌와 같은 이름이면 [카드]·[통장]을 붙입니다 */
+  /* 결제 수단 이름 — 통장·카드 탭 계좌와 같은 이름이면 [카드]·[통장]을 붙입니다 */
   function fixedMethodLabel(key) {
     if (!key) return '결제수단 미지정';
     var acc = null;
@@ -1044,130 +1045,251 @@
       '</div></section>';
   }
 
-  /* ================================================================ 예비비 */
-  /* 카드값은 전월 1일~말일 사용분이 이번 달에 결제됩니다.
-     - 요약: 통장 합계 옆에 이번 달 카드 결제 예정 합계(전월 사용분)
-     - 카드마다: 결제 예정 금액 · 청구일, 전월 사용액 내역(일반+고정지출), 이번 달 누적 사용(다음 달 청구 예정) */
-  function viewReserve() {
-    var ym = ui.ym;
-    var p = C.parseYM(ym);
-    var prevKey = C.prevYM(ym);
-    var prevP = C.parseYM(prevKey);
-    var prevLast = C.daysInMonth(prevKey);
-    var nextP = C.parseYM(C.nextYM(ym));
-    var prevSaved = !!state.months[prevKey];
-    var list = accountList();
-    var banks = list.filter(function (a) { return a.kind !== 'card'; });
-    var cardAccs = list.filter(function (a) { return a.kind === 'card'; });
-    var total = C.accountsTotal(banks, { months: state.months });
-    var cardDue = cardAccs.reduce(function (s, a) { return s + accUsage(a, ym); }, 0);
+  /* ================================================================ 통장 */
+  /* v1.7.0부터 예비비 탭을 [통장]으로 바꾸고 카드는 [카드] 탭으로 나눴습니다.
+     - 통장 탭: 통장(kind !== 'card')만 보여 주고, 연결한 카드의 이번 달 출금 예정과
+       출금 후 예상 잔액을 함께 보여 줍니다.
+     - 카드 탭: 카드 결제 예정·선결제·청구할인/보정·할부 모아보기 (아래 viewCard) */
+  function moveAccountTools(acc) {
+    return '<button type="button" class="ord-btn" data-action="move-account" data-id="' + esc(acc.id) +
+      '" data-dir="-1" aria-label="' + esc(acc.name) + ' 앞으로" title="앞으로">◀</button>' +
+      '<button type="button" class="ord-btn" data-action="move-account" data-id="' + esc(acc.id) +
+      '" data-dir="1" aria-label="' + esc(acc.name) + ' 뒤로" title="뒤로">▶</button>';
+  }
 
-    var cards = list.map(function (acc) {
-      var isCard = acc.kind === 'card';
-      var bal = accBalance(acc, ym);
-      var net = C.transferNet(state.months, acc.id);
-      var incomeIn = C.incomeNet(state.months, acc.id);
-      var series = C.accountSeries(acc, { months: state.months }).slice(-12).map(function (pt) {
-        return { label: pt.date ? pt.date.slice(5).replace('-', '.') : '기초', value: pt.balance };
-      });
-      /* 직접 기록한 입출금·이체·수입 입금·결제 지출을 날짜순으로 함께 보여 줍니다 */
-      var moves = C.accountMoves(acc, state.months);
-      var moveHTML = moves.length ? moves.map(function (mv) {
-        var del = mv.kind === 'entry'
-          ? '<button type="button" class="gi-del" data-action="del-entry" data-id="' + esc(acc.id) + '" data-eid="' + esc(mv.id) + '" aria-label="기록 삭제">×</button>'
-          : (mv.kind === 'transfer'
-            ? '<button type="button" class="gi-del" data-action="del-transfer-tx" data-id="' + esc(mv.id) + '" aria-label="이체 내역 삭제">×</button>'
+  function bankAccountHTML(acc) {
+    var ym = ui.ym;
+    var bal = accBalance(acc, ym);
+    var net = C.transferNet(state.months, acc.id);
+    var incomeIn = C.incomeNet(state.months, acc.id);
+    var expOut = C.expenseNet(state.months, acc);
+    var preOut = C.prepayNet(state.accounts, acc.id);
+    var series = C.accountSeries(acc, { months: state.months, accounts: state.accounts }).slice(-12).map(function (pt) {
+      return { label: pt.date ? pt.date.slice(5).replace('-', '.') : '기초', value: pt.balance };
+    });
+    /* 직접 기록한 입출금·이체·수입 입금·결제 지출·카드 선결제를 날짜순으로 함께 보여 줍니다 */
+    var moves = C.accountMoves(acc, state.months, state.accounts);
+    var moveHTML = moves.length ? moves.map(function (mv) {
+      var del = mv.kind === 'entry'
+        ? '<button type="button" class="gi-del" data-action="del-entry" data-id="' + esc(acc.id) + '" data-eid="' + esc(mv.id) + '" aria-label="기록 삭제">×</button>'
+        : (mv.kind === 'transfer'
+          ? '<button type="button" class="gi-del" data-action="del-transfer-tx" data-id="' + esc(mv.id) + '" aria-label="이체 내역 삭제">×</button>'
+          : (mv.kind === 'prepay'
+            ? '<button type="button" class="gi-del" data-action="card-prepay-del" data-cid="' + esc(mv.cardId) + '" data-pid="' + esc(mv.id) + '" aria-label="선결제 취소">×</button>'
             : (mv.kind === 'expense' && mv.fixed
               /* 고정지출에서 온 지출은 고정지출 탭에서 고치고 지우므로 별도 버튼 없이 표시만 */
               ? ''
-              : '<button type="button" class="gi-del" data-action="del-tx" data-id="' + esc(mv.id) + '" aria-label="내역 삭제">×</button>'));
-        var badge = mv.kind === 'transfer'
-          ? '<span class="badge-transfer">⇄ 이체</span> '
+              : '<button type="button" class="gi-del" data-action="del-tx" data-id="' + esc(mv.id) + '" aria-label="내역 삭제">×</button>')));
+      var badge = mv.kind === 'transfer'
+        ? '<span class="badge-transfer">⇄ 이체</span> '
+        : (mv.kind === 'prepay'
+          ? '<span class="badge-prepay">선결제</span> '
           : (mv.kind === 'income'
             ? '<span class="badge-income">수입</span> '
-            : (mv.kind === 'expense' ? '<span class="badge-expense">지출</span> ' : ''));
-        var label = mv.memo
-          || (mv.kind === 'transfer' ? ('이체 · ' + accountName(mv.other))
+            : (mv.kind === 'expense' ? '<span class="badge-expense">지출</span> ' : '')));
+      var label = mv.memo
+        || (mv.kind === 'transfer' ? ('이체 · ' + accountName(mv.other))
+          : (mv.kind === 'prepay' ? ('선결제 · ' + (mv.cardName || '카드'))
             : (mv.kind === 'income' ? (mv.category || '수입')
-              : (mv.kind === 'expense' ? (mv.category || '지출') : '–')));
-        return '<div class="acc-entry' + (mv.kind === 'transfer' ? ' acc-transfer' : (mv.kind === 'income' ? ' acc-income' : (mv.kind === 'expense' ? ' acc-expense' : ''))) + '">' +
-          '<span class="muted tiny">' + esc(mv.date ? mv.date.slice(5) : '–') + '</span>' +
-          '<span>' + badge + esc(label) + (mv.fixed ? ' <span class="gi-src">고정지출</span>' : '') + '</span>' +
-          '<span class="num ' + (mv.amount >= 0 ? 'pos' : 'neg') + '">' + (mv.amount >= 0 ? '+' : '') + C.won(mv.amount) + '</span>' +
-          del + '</div>';
-      }).join('') : '<div class="empty-note tiny">입출금 기록이 없습니다.</div>';
+              : (mv.kind === 'expense' ? (mv.category || '지출') : '–'))));
+      return '<div class="acc-entry' + (mv.kind === 'transfer' ? ' acc-transfer' : (mv.kind === 'income' ? ' acc-income' : (mv.kind === 'expense' || mv.kind === 'prepay' ? ' acc-expense' : ''))) + '">' +
+        '<span class="muted tiny">' + esc(mv.date ? mv.date.slice(5) : '–') + '</span>' +
+        '<span>' + badge + esc(label) + (mv.fixed ? ' <span class="gi-src">고정지출</span>' : '') + '</span>' +
+        '<span class="num ' + (mv.amount >= 0 ? 'pos' : 'neg') + '">' + (mv.amount >= 0 ? '+' : '') + C.won(mv.amount) + '</span>' +
+        del + '</div>';
+    }).join('') : '<div class="empty-note tiny">입출금 기록이 없습니다.</div>';
 
-      var editBtn = '<button type="button" class="btn ghost sm" data-action="edit-account" data-id="' + esc(acc.id) + '">수정</button>';
-      var delBtn = '<button type="button" class="btn ghost sm" data-action="del-account" data-id="' + esc(acc.id) + '">' +
-        (isCard ? '카드' : '통장') + ' 삭제</button>';
-      var head, sub = '';
+    /* 이 통장에서 빠져나갈 카드값 — 연결한 카드의 최종 출금 예정액 */
+    var linked = accountList().filter(function (c) {
+      return c.kind === 'card' && c.linkedBankId && c.linkedBankId === acc.id;
+    });
+    var forecast = '';
+    if (linked.length) {
+      var running = bal;
+      var rows = linked.map(function (c) {
+        var bill = C.cardBill(c, { months: state.months, ym: ym, cardBillingDays: state.settings.cardBillingDays });
+        var day = C.billingDayFor(state.settings.cardBillingDays, c.name);
+        var when = day ? (C.pad2(C.parseYM(ym).month) + '.' + C.pad2(day)) : '청구일 미설정';
+        running -= bill.due;
+        return '<div class="bbf-row"><span>' + esc(c.name) + ' 출금 예정 (' + esc(when) + ')</span>' +
+          '<span class="num ' + (bill.due ? 'neg' : 'muted') + '">' + (bill.due ? '-' + C.won(bill.due) + '원' : '0원') + '</span></div>';
+      }).join('');
+      forecast = '<div class="bank-forecast">' +
+        '<div class="bbf-title">카드 출금 예정</div>' + rows +
+        '<div class="bbf-row total"><span>출금 후 예상 잔액</span>' +
+        '<span class="num ' + (running < 0 ? 'neg' : 'pos') + '">' + C.won(running) + '원</span></div>' +
+        '</div>';
+    }
 
-      if (isCard) {
-        var bill = C.billingDayFor(state.settings.cardBillingDays, acc.name);
-        var detail = accUsageDetail(acc, ym);
-        var thisUse = C.cardUsageDetail(monthOf(ym), acc.name, state.settings.cardBillingDays).total;
-        /* 결제 예정액과 잔액이 같으면(기록 없음) 금액을 두 번 보여 주지 않습니다. */
-        var balNote = Math.abs(bal + detail.total) >= 1
-          ? '<div class="tiny muted">현재 잔액 ' + C.won(bal) + '원</div>' : '';
-        head = '<header><div><div class="acc-name"><span class="badge-kind card">' +
-          C.accountKindLabel(acc.kind) + '</span>' + esc(acc.name) + '</div>' + balNote + '</div>' +
-          '<div class="bill-head"><div class="bill-amount">-' + C.won(detail.total) + '<small>원</small></div>' +
-          '<div class="bill-when">' + esc(p.month + '월 ' + (bill ? bill + '일 결제 예정' : '청구일 미설정')) + '</div></div></header>' +
-          '<div class="bill-box"><div class="bill-box-left">' +
-          '<div class="bill-box-title">' + esc(prevP.month + '월 사용액 (' + prevP.month + '.01 ~ ' + prevP.month + '.' + prevLast + ')') + '</div>' +
-          '<div class="bill-box-sub">일반 지출 ' + C.won(detail.tx) + '원 + 고정지출 ' + C.won(detail.fixed) + '원</div></div>' +
-          '<div class="bill-box-total">합계 <b>' + C.won(detail.total) + '원</b></div></div>' +
-          '<div class="bill-foot"><span class="bill-pill">' + esc(p.month + '월 누적 사용 ' + C.won(thisUse) + '원') +
-          ' <em>(다음 달 ' + nextP.month + '월 청구 예정)</em></span>' +
-          '<div class="bill-actions">' + editBtn + delBtn + '</div></div>';
-      } else {
-        sub = '기초 ' + C.won(acc.opening) + '원 · 기록 ' + (acc.entries || []).length + '건';
-        var expOut = C.expenseNet(state.months, acc);
-        var netNote = (incomeIn || net || expOut)
-          ? ' · 수입 ' + (incomeIn > 0 ? '+' : '') + C.won(incomeIn) + '원 · 이체 ' + (net > 0 ? '+' : '') + C.won(net) + '원' +
-            (expOut ? ' · 지출 -' + C.won(expOut) + '원' : '') + ' 자동 반영'
-          : '';
-        head = '<header><div><div class="acc-name"><span class="badge-kind bank">' +
-          C.accountKindLabel(acc.kind) + '</span>' + esc(acc.name) + '</div>' +
-          '<div class="tiny muted">' + esc(sub) + esc(netNote) + '</div></div>' +
-          '<div class="acc-right"><div class="acc-balance">' + C.won(bal) + '<span class="tiny muted">원</span></div>' +
-          editBtn + delBtn + '</div></header>';
-      }
+    var sub = '기초 ' + C.won(acc.opening) + '원 · 기록 ' + (acc.entries || []).length + '건';
+    var netNote = (incomeIn || net || expOut || preOut)
+      ? ' · 수입 ' + (incomeIn > 0 ? '+' : '') + C.won(incomeIn) + '원 · 이체 ' + (net > 0 ? '+' : '') + C.won(net) + '원' +
+        (expOut ? ' · 지출 -' + C.won(expOut) + '원' : '') + (preOut ? ' · 선결제 -' + C.won(preOut) + '원' : '') + ' 자동 반영'
+      : '';
+    return '<section class="card acc-card">' +
+      '<header><div><div class="acc-name"><span class="badge-kind bank">' +
+      C.accountKindLabel(acc.kind) + '</span>' + esc(acc.name) + '</div>' +
+      '<div class="tiny muted">' + esc(sub) + esc(netNote) + '</div></div>' +
+      '<div class="acc-right"><div class="acc-balance">' + C.won(bal) + '<span class="tiny muted">원</span></div></div></header>' +
+      forecast +
+      (series.length > 1 ? lineSVG(series, { label: acc.name + ' 잔액 추이' }) : '') +
+      '<div class="acc-entries">' + moveHTML + '</div>' +
+      '<div class="entry-form">' +
+      '<input type="date" data-entry-date="' + esc(acc.id) + '" value="' + C.todayStr() + '" aria-label="날짜">' +
+      '<input type="text" data-entry-memo="' + esc(acc.id) + '" placeholder="내용 (예: 장보기)" aria-label="내용">' +
+      '<input type="text" inputmode="numeric" data-entry-amount="' + esc(acc.id) + '" placeholder="-12,000" aria-label="금액">' +
+      '<button type="button" class="btn sm primary" data-action="add-entry" data-id="' + esc(acc.id) + '">추가</button>' +
+      '</div>' +
+      '<div class="acc-tools">' + moveAccountTools(acc) +
+      '<button type="button" class="btn ghost sm" data-action="edit-account" data-id="' + esc(acc.id) + '">수정</button>' +
+      '<button type="button" class="btn ghost sm" data-action="del-account" data-id="' + esc(acc.id) + '">통장 삭제</button>' +
+      '</div>' +
+      '</section>';
+  }
 
-      /* 카드는 결제 예정 내역만 보여 주고, 입출금 기록이 있을 때만 기록 칸을 붙입니다. */
-      var keepMoves = !isCard || moves.length > 0;
-      return '<section class="card acc-card' + (isCard ? ' acc-card-bill' : '') + '">' +
-        head +
-        (series.length > 1 ? lineSVG(series, { label: acc.name + ' 잔액 추이' }) : '') +
-        (keepMoves ? '<div class="acc-entries">' + moveHTML + '</div>' +
-        '<div class="entry-form">' +
-        '<input type="date" data-entry-date="' + esc(acc.id) + '" value="' + C.todayStr() + '" aria-label="날짜">' +
-        '<input type="text" data-entry-memo="' + esc(acc.id) + '" placeholder="내용 (예: 장보기)" aria-label="내용">' +
-        '<input type="text" inputmode="numeric" data-entry-amount="' + esc(acc.id) + '" placeholder="-12,000" aria-label="금액">' +
-        '<button type="button" class="btn sm primary" data-action="add-entry" data-id="' + esc(acc.id) + '">추가</button>' +
-        '</div>' : '') +
-        '</section>';
-    }).join('');
+  function viewBank() {
+    var ym = ui.ym;
+    var p = C.parseYM(ym);
+    var list = accountList();
+    var banks = list.filter(function (a) { return a.kind !== 'card'; });
+    var cards = list.filter(function (a) { return a.kind === 'card'; });
+    var total = C.accountsTotal(banks, { months: state.months, accounts: state.accounts });
+    var cardDue = cards.reduce(function (s, c) {
+      return s + C.cardBill(c, { months: state.months, ym: ym, cardBillingDays: state.settings.cardBillingDays }).due;
+    }, 0);
 
+    var bankHTML = banks.map(bankAccountHTML).join('');
     return '<section class="card bill-summary"><div class="card-head">' +
-      '<h2>예비비 · 통장 / 카드 결제 (' + p.year + '년 ' + p.month + '월 기준)</h2>' +
-      '<span class="hint">전월(' + prevP.month + '월 1일~말일) 카드 사용액(일반+고정지출)을 ' + p.month + '월 청구 예정으로 자동 계산</span>' +
-      '<div class="filters"><button type="button" class="btn sm primary" data-action="add-account">＋ 통장·카드 추가</button></div></div>' +
+      '<h2>통장 (' + p.year + '년 ' + p.month + '월 기준)</h2>' +
+      '<span class="hint">통장 잔액에 이체·수입·결제 지출·카드 선결제가 자동으로 반영돼요</span>' +
+      '<div class="filters"><button type="button" class="btn sm primary" data-action="add-bank">＋ 통장 추가</button></div></div>' +
       '<div class="bill-sum">' +
       '<div class="bill-sum-item"><div class="bill-sum-label">통장 합계</div>' +
       '<div class="bill-sum-value">' + C.won(total) + '<small>원</small></div>' +
-      '<div class="bill-sum-sub">통장 ' + banks.length + '개 · 기초 + 입출금 + 이체 + 수입 - 지출</div></div>' +
-      '<div class="bill-sum-item"><div class="bill-sum-label">' + esc(p.month + '월 카드 결제 예정 합계 (' + prevP.month + '월 사용분)') + '</div>' +
-      '<div class="bill-sum-value neg">-' + C.won(cardDue) + '<small>원</small></div>' +
-      '<div class="bill-sum-sub">' + (cardAccs.length
-        ? '카드 ' + cardAccs.length + '개 · ' + p.month + '월 청구 예정'
+      '<div class="bill-sum-sub">통장 ' + banks.length + '개 · 기초 + 입출금 + 이체 + 수입 - 지출 - 선결제</div></div>' +
+      '<div class="bill-sum-item"><div class="bill-sum-label">' + esc(p.month + '월 카드 출금 예정 합계') + '</div>' +
+      '<div class="bill-sum-value ' + (cardDue ? 'neg' : '') + '">' + (cardDue ? '-' : '') + C.won(cardDue) + '<small>원</small></div>' +
+      '<div class="bill-sum-sub">' + (cards.length
+        ? '카드 ' + cards.length + '개 · 선결제·청구할인 반영 후'
         : '등록된 카드가 없습니다') + '</div></div>' +
       '</div>' +
-      '<div class="tiny muted bill-note">※ 할부는 1회차가 결제한 달 사용액에 들어가고, 2회차부터는 카드 청구일 기준 그 달 사용액으로 잡혀 다음 달에 결제돼요. 이체는 보내는 곳(–)·받는 곳(+) 잔액에 자동으로 반영되고 월 지출 합계에는 들어가지 않아요. 수입에 입금 통장을 고르면 그 통장 잔액에 +금액이 반영돼요. 결제 수단을 통장으로 고른 지출·고정지출은 그 통장 잔액과 최근 입출금에 -금액으로 반영되고, 카드로 고른 지출은 카드 결제 예정액에 들어가요.</div>' +
-      (prevSaved || !cardAccs.length ? ''
-        : '<div class="tiny muted bill-note">※ ' + prevP.month + '월 기록이 아직 없어 전월 사용분이 0원으로 계산돼요. ' + prevP.month + '월 지출을 넣으면 ' + p.month + '월 결제 예정이 자동으로 채워져요.</div>') +
+      '<div class="tiny muted bill-note">※ 카드를 이 통장에 연결하면 카드마다 <b>출금 예정 (MM.DD) → 출금 후 예상 잔액</b>을 보여 줘요. 연결은 카드 탭 → 수정에서 고르고, 카드값을 미리 넣으려면 카드 탭의 <b>＋ 선결제</b>를 쓰세요. 일반 이체는 통장끼리만 돼요.</div>' +
       '</section>' +
-      '<section class="acc-grid">' + (cards || '<div class="card empty-note">통장이나 카드를 추가해 보세요. 이체로 통장 잔액을 옮기려면 계좌가 2개 이상 있어야 해요.</div>') + '</section>';
+      '<section class="acc-grid">' + (bankHTML || '<div class="card empty-note">통장을 추가해 보세요. 이체로 잔액을 옮기려면 통장이 2개 이상 있어야 해요.</div>') + '</section>';
+  }
+
+  /* ================================================================ 카드 */
+  /* 카드 한 장의 이번 달 청구서 — 전월 사용액(일반+고정지출) → 선결제 → 청구할인·보정 → 최종 출금 예정액 */
+  function cardAccountHTML(acc) {
+    var ym = ui.ym;
+    var p = C.parseYM(ym);
+    var prevP = C.parseYM(C.prevYM(ym));
+    var nextP = C.parseYM(C.nextYM(ym));
+    var prevLast = C.daysInMonth(C.prevYM(ym));
+    var bill = C.cardBill(acc, { months: state.months, ym: ym, cardBillingDays: state.settings.cardBillingDays });
+    var day = C.billingDayFor(state.settings.cardBillingDays, acc.name);
+    var thisUse = C.cardUsage(monthOf(ym), acc.name, state.settings.cardBillingDays);
+    var linkedBank = acc.linkedBankId ? accountById(acc.linkedBankId) : null;
+    var subLine = '출금 통장: ' + (linkedBank ? esc(linkedBank.name) : '설정 안 함') +
+      ' · 결제일 ' + (day ? day + '일' : '미설정');
+
+    var adjs = (acc.adjustments || []).filter(function (a) { return a.ym === ym; });
+    var adjRows = adjs.map(function (a) {
+      return '<div class="bill-line sub"><span>· ' + esc(a.memo || '청구할인·보정') + '</span>' +
+        '<span class="num neg">' + C.won(a.amount) + '원</span>' +
+        '<button type="button" class="gi-del" data-action="card-adj-del" data-id="' + esc(acc.id) +
+        '" data-aid="' + esc(a.id) + '" aria-label="청구할인 삭제">×</button></div>';
+    }).join('');
+    var over = bill.raw < 0
+      ? '<div class="bill-line over-note"><span>차감이 사용액보다 ' + C.won(-bill.raw) + '원 많아 0원으로 보여 줘요</span><span></span><span></span></div>'
+      : '';
+
+    return '<section class="card acc-card acc-card-bill">' +
+      '<header><div><div class="acc-name"><span class="badge-kind card">' +
+      C.accountKindLabel(acc.kind) + '</span>' + esc(acc.name) + '</div>' +
+      '<div class="tiny muted">' + subLine + '</div></div>' +
+      '<div class="bill-head"><div class="bill-amount">' + (bill.due ? '-' : '') + C.won(bill.due) + '<small>원</small></div>' +
+      '<div class="bill-when">' + esc(p.month + '월 ' + (day ? day + '일 결제 예정' : '청구일 미설정')) + '</div></div></header>' +
+      '<div class="bill-box"><div class="bill-box-left">' +
+      '<div class="bill-box-title">' + esc(prevP.month + '월 사용액 (' + prevP.month + '.01 ~ ' + prevP.month + '.' + prevLast + ')') + '</div>' +
+      '<div class="bill-box-sub">일반 지출 ' + C.won(bill.usage.tx) + '원 + 고정지출 ' + C.won(bill.usage.fixed) + '원</div></div>' +
+      '<div class="bill-box-total">합계 <b>' + C.won(bill.usage.total) + '원</b></div></div>' +
+      '<div class="bill-lines">' +
+      '<div class="bill-line"><span>선결제</span><span class="num ' + (bill.prepay ? 'neg' : 'muted') + '">' +
+      (bill.prepay ? '-' + C.won(bill.prepay) + '원' : '0원') + '</span>' +
+      '<button type="button" class="btn ghost xs" data-action="card-prepay" data-id="' + esc(acc.id) + '">＋ 선결제</button></div>' +
+      '<div class="bill-line"><span>청구할인 · 보정</span><span class="num ' + (bill.adjust ? 'neg' : 'muted') + '">' +
+      (bill.adjust ? '-' + C.won(bill.adjust) + '원' : '0원') + '</span>' +
+      '<button type="button" class="btn ghost xs" data-action="card-adj-open" data-id="' + esc(acc.id) + '">＋ 청구할인·보정</button></div>' +
+      adjRows + over +
+      '<div class="bill-line total"><span>최종 출금 예정액</span><span class="num">' + C.won(bill.due) + '원</span><span></span></div>' +
+      '</div>' +
+      '<div class="bill-foot"><span class="bill-pill">' + esc(p.month + '월 누적 사용 ' + C.won(thisUse) + '원') +
+      ' <em>(다음 달 ' + nextP.month + '월' + (day ? ' ' + day + '일' : '') + ' 청구 예정)</em></span>' +
+      '<div class="bill-actions">' + moveAccountTools(acc) +
+      '<button type="button" class="btn ghost sm" data-action="edit-account" data-id="' + esc(acc.id) + '">수정</button>' +
+      '<button type="button" class="btn ghost sm" data-action="del-account" data-id="' + esc(acc.id) + '">카드 삭제</button>' +
+      '</div></div>' +
+      '</section>';
+  }
+
+  /* 할부 모아보기 — 진행 중인 할부를 카드·회차와 함께 한 곳에 */
+  function installmentSectionHTML(ym) {
+    var all = C.installmentSummary(state.months, ym);
+    var list = all.filter(function (g) { return !g.done; });
+    var rows = list.map(function (g) {
+      return '<div class="inst-item">' +
+        '<div class="inst-main"><b>' + esc(g.name) + '</b>' +
+        '<span class="tiny muted">(' + esc(g.method || '카드') + ' · ' + g.n + '/' + g.of + '회차)</span></div>' +
+        '<div class="inst-money">월 ' + C.won(g.monthly) + '원</div>' +
+        '<div class="inst-sub">남은 ' + g.remainingCount + '회 · ' + C.won(g.remainingAmount) + '원</div>' +
+        '</div>';
+    }).join('');
+    return '<section class="card"><div class="card-head"><h2>할부 모아보기</h2>' +
+      '<span class="hint">진행 중인 할부만 보여 줘요 · ' + esc(C.parseYM(ym).month + '월 기준') + '</span></div>' +
+      (rows || '<div class="empty-note">진행 중인 할부가 없습니다. 지출을 넣을 때 할부 개월 수를 고르면 여기에 모여요.</div>') +
+      '</section>';
+  }
+
+  function viewCard() {
+    var ym = ui.ym;
+    var p = C.parseYM(ym);
+    var nextP = C.parseYM(C.nextYM(ym));
+    var cards = accountList().filter(function (a) { return a.kind === 'card'; });
+    var bills = cards.map(function (c) {
+      return {
+        acc: c,
+        bill: C.cardBill(c, { months: state.months, ym: ym, cardBillingDays: state.settings.cardBillingDays }),
+        thisUse: C.cardUsage(monthOf(ym), c.name, state.settings.cardBillingDays)
+      };
+    });
+    var dueSum = bills.reduce(function (s, b) { return s + b.bill.due; }, 0);
+    var prepaySum = bills.reduce(function (s, b) { return s + b.bill.prepay; }, 0);
+    var adjustSum = bills.reduce(function (s, b) { return s + b.bill.adjust; }, 0);
+    var useSum = bills.reduce(function (s, b) { return s + b.thisUse; }, 0);
+    var cutSum = prepaySum + adjustSum;
+
+    return '<section class="card bill-summary"><div class="card-head">' +
+      '<h2>카드 결제 (' + p.year + '년 ' + p.month + '월 기준)</h2>' +
+      '<span class="hint">전월 사용액에서 선결제·청구할인을 뺀 금액이 이번 달 출금 예정이에요</span>' +
+      '<div class="filters"><button type="button" class="btn sm primary" data-action="add-card">＋ 카드 추가</button></div></div>' +
+      '<div class="bill-sum cards3">' +
+      '<div class="bill-sum-item"><div class="bill-sum-label">' + esc(p.month + '월 카드 결제 예정 합계') + '</div>' +
+      '<div class="bill-sum-value ' + (dueSum ? 'neg' : '') + '">' + (dueSum ? '-' : '') + C.won(dueSum) + '<small>원</small></div>' +
+      '<div class="bill-sum-sub">' + (cards.length ? '카드 ' + cards.length + '개 · 선결제·청구할인 반영 후' : '등록된 카드가 없습니다') + '</div></div>' +
+      '<div class="bill-sum-item"><div class="bill-sum-label">선결제 · 청구할인 차감 합계</div>' +
+      '<div class="bill-sum-value ' + (cutSum ? 'neg' : '') + '">' + (cutSum ? '-' : '') + C.won(cutSum) + '<small>원</small></div>' +
+      '<div class="bill-sum-sub">선결제 ' + C.won(prepaySum) + '원 · 청구할인 ' + C.won(adjustSum) + '원</div></div>' +
+      '<div class="bill-sum-item"><div class="bill-sum-label">' + esc(p.month + '월 누적 사용 (' + nextP.month + '월 청구 예정)') + '</div>' +
+      '<div class="bill-sum-value">' + C.won(useSum) + '<small>원</small></div>' +
+      '<div class="bill-sum-sub">일반 지출 + 고정지출 합계</div></div>' +
+      '</div>' +
+      '<div class="tiny muted bill-note">※ 할부는 1회차가 결제한 달 사용액에 들어가고, 2회차부터는 카드 청구일 기준 그 달 사용액으로 잡혀 다음 달에 결제돼요. <b>＋ 선결제</b>는 통장에서 카드로 미리 넣는 돈이라 그 통장 잔액과 이 카드의 최종 출금 예정액에서 함께 빠져요. <b>＋ 청구할인·보정</b>은 통신비 할인처럼 실제 청구서에서 빠지는 금액을 적어 두는 곳이에요.</div>' +
+      '</section>' +
+      '<section class="acc-grid">' + (bills.length
+        ? bills.map(function (b) { return cardAccountHTML(b.acc); }).join('')
+        : '<div class="card empty-note">카드를 추가해 보세요. 카드 이름을 실제 카드 이름(예: 국민카드)과 같게 두면 그 카드로 쓴 지출·고정지출이 자동으로 모여요.</div>') + '</section>' +
+      installmentSectionHTML(ym);
   }
 
   /* ================================================================ 자산관리 */
@@ -1210,7 +1332,7 @@
       '<input id="asset-' + key + '" type="text" inputmode="numeric" data-action="asset" data-key="' + key + '" value="' + (value ? C.won(value) : '') + '" placeholder="0"></div>';
   }
 
-  var VIEWS = { monthly: viewMonthly, fixed: viewFixed, annual: viewAnnual, calendar: viewCalendar, reserve: viewReserve, assets: viewAssets };
+  var VIEWS = { monthly: viewMonthly, fixed: viewFixed, annual: viewAnnual, calendar: viewCalendar, reserve: viewBank, assets: viewAssets, card: viewCard };
 
   /* ================================================================ 빠른 지출 입력 모드 */
   /* 앱 아이콘 꾹 누르기 → ‘빠른 지출 입력’(manifest shortcuts, ?quick=1)과
@@ -1263,7 +1385,7 @@
     box.innerHTML = hint;
   }
 
-  /* 예비비 탭 계좌를 추가·이름 변경·삭제한 뒤에도 빠른 입력의 결제수단 선택이 목록과 맞도록
+  /* 통장·카드 탭 계좌를 추가·이름 변경·삭제한 뒤에도 빠른 입력의 결제수단 선택이 목록과 맞도록
      화면을 그리기 전에 맞춥니다. 고른 이름이 목록에서 사라졌으면 ‘직접 입력...’으로 살립니다. */
   function syncQuickMethod() {
     var q = ui.quick;
@@ -1332,7 +1454,7 @@
         '<span class="qc-emoji" aria-hidden="true">' + c.emoji + '</span>' + esc(c.label) + '</button>';
     }).join('');
 
-    /* 결제수단 칩 — 내역 직접 입력과 같은 목록(예비비 탭 카드·통장 → 현금 → 직접 입력...) */
+    /* 결제수단 칩 — 내역 직접 입력과 같은 목록(카드 탭 카드 → 통장 탭 통장 → 현금 → 직접 입력...) */
     var methodOpts = txMethodOptions();
     var methodChips = methodOpts.map(function (m) {
       var on = !q.customOn && m.value === q.method;
@@ -1602,7 +1724,7 @@
   }
 
   /* ---------------------------------------------------------------- 결제 수단 목록 */
-  /* 예비비 탭에 등록한 통장·카드를 결제 수단 목록으로 보여 줍니다.
+  /* 통장·카드 탭에 등록한 통장·카드를 결제 수단 목록으로 보여 줍니다.
      저장 값은 계좌 이름 그대로라 카드별 사용액(cardUsage)·이체 계산과도 그대로 맞습니다. */
   var TX_METHOD_CUSTOM = '__custom__';
 
@@ -1707,13 +1829,12 @@
     var isTransfer = type === 'transfer';
     var isIncome = type === 'income';
 
-    /* 이체 계좌 — 보내는 곳은 통장을 먼저, 받는 곳은 다른 계좌를 먼저 보여 줍니다 */
-    var accs = accountList();
+    /* 이체 계좌 — 통장만 고릅니다(v1.7.0). 카드는 이체 목록에 나오지 않고, 카드값은 카드 탭의 ‘＋ 선결제’로 넣습니다. */
+    var accs = accountList().filter(function (a) { return a.kind !== 'card'; });
     var fromId = tx ? (tx.from || '') : (d && d.from ? d.from : '');
     var toId = tx ? (tx.to || '') : (d && d.to ? d.to : '');
     if (!fromId) {
-      var bank = accs.filter(function (a) { return a.kind !== 'card'; })[0] || accs[0];
-      fromId = bank ? bank.id : '';
+      fromId = accs[0] ? accs[0].id : '';
     }
     if (!toId) {
       var other = accs.filter(function (a) { return a.id !== fromId; })[0];
@@ -1729,11 +1850,10 @@
     var transferField =
       '<div class="tx-transfer" id="txTransferBlock"' + (isTransfer ? '' : ' hidden') + '>' +
       (fewAccounts
-        ? '<div class="tx-hint warn">이체하려면 계좌가 2개 이상 필요해요. 여기서 바로 추가할 수 있어요.' +
+        ? '<div class="tx-hint warn">이체하려면 통장이 2개 이상 필요해요. 여기서 바로 추가할 수 있어요.' +
           '<div class="tx-quick-acc">' +
-          '<input id="txQuickAccName" type="text" placeholder="계좌 이름 (예: 생활비 통장)" aria-label="새 계좌 이름">' +
-          '<select id="txQuickAccKind" aria-label="계좌 구분"><option value="bank">통장</option><option value="card">카드</option></select>' +
-          '<button type="button" class="btn sm primary" data-action="tx-quick-account">＋ 추가</button>' +
+          '<input id="txQuickAccName" type="text" placeholder="통장 이름 (예: 생활비 통장)" aria-label="새 통장 이름">' +
+          '<button type="button" class="btn sm primary" data-action="tx-quick-account">＋ 통장 추가</button>' +
           '</div></div>'
         : '') +
       '<div class="field"><label for="txFrom">보내는 곳 (from)</label>' +
@@ -1765,7 +1885,7 @@
       '<div class="tx-hint" id="txIncomeHint">저장하면 고른 통장 잔액에 + 금액이 자동 반영돼요.</div>' +
       '</div>';
 
-    /* 결제 수단 — 예비비 탭의 통장·카드 계좌를 목록으로 보여 주고,
+    /* 결제 수단 — 통장·카드 탭의 통장·카드 계좌를 목록으로 보여 주고,
        목록에 없는 결제수단(예: 페이코·쿠팡)은 ‘직접 입력...’으로 그대로 살립니다. */
     var methodOpts = txMethodOptions();
     var methodInList = methodOpts.some(function (x) { return x.value === methodVal; });
@@ -1783,8 +1903,8 @@
       '<input id="txMethodCustom" class="tx-method-custom" type="text" data-action="tx-method-custom" value="' + esc(customMethod) + '"' +
       ' placeholder="결제수단 직접 입력"' + (pickMethod === TX_METHOD_CUSTOM ? '' : ' hidden') + '>' +
       ((pickMethod === TX_METHOD_CUSTOM && customMethod)
-        ? '<div class="tx-hint tiny" id="txMethodHint">‘' + esc(customMethod) + '’는 계좌 목록에 없어 직접 입력으로 열었어요. 예비비 탭에서 카드·통장으로 추가하면 목록에서 고를 수 있어요.</div>'
-        : (methodOpts.length > 1 ? '' : '<div class="tx-hint tiny" id="txMethodHint">통장·카드는 예비비 탭에서 추가하면 여기 목록에 나와요.</div>')) +
+        ? '<div class="tx-hint tiny" id="txMethodHint">‘' + esc(customMethod) + '’는 계좌 목록에 없어 직접 입력으로 열었어요. 통장·카드 탭에서 추가하면 목록에서 고를 수 있어요.</div>'
+        : (methodOpts.length > 1 ? '' : '<div class="tx-hint tiny" id="txMethodHint">통장·카드는 통장·카드 탭에서 추가하면 여기 목록에 나와요.</div>')) +
       '</div>';
 
     var fixedField = txFixedBlockHTML(curMonth, date, memoVal, type);
@@ -2690,13 +2810,30 @@
     var last = list.length ? list[list.length - 1] : '';
     return list.map(function (name) {
       var locked = name === last;
-      return '<span class="cat-chip' + (locked ? ' locked' : '') + '">' + esc(name) +
-        (locked
-          ? ''
-          : '<button type="button" class="cat-del" data-action="remove-' + kind + '-cat" data-cat="' + esc(name) +
-            '" aria-label="' + esc(name) + ' 카테고리 삭제" title="' + esc(name) + ' 삭제">×</button>') +
+      /* 맨 끝 기본 카테고리(기타·기타수입)는 순서도 바꾸지 않고 지우지도 않습니다 */
+      if (locked) return '<span class="cat-chip locked">' + esc(name) + '</span>';
+      return '<span class="cat-chip">' +
+        '<button type="button" class="cat-move" data-action="move-' + kind + '-cat" data-cat="' + esc(name) +
+        '" data-dir="-1" aria-label="' + esc(name) + ' 앞으로" title="앞으로">◀</button>' +
+        '<span class="cat-name">' + esc(name) + '</span>' +
+        '<button type="button" class="cat-move" data-action="move-' + kind + '-cat" data-cat="' + esc(name) +
+        '" data-dir="1" aria-label="' + esc(name) + ' 뒤로" title="뒤로">▶</button>' +
+        '<button type="button" class="cat-del" data-action="remove-' + kind + '-cat" data-cat="' + esc(name) +
+        '" aria-label="' + esc(name) + ' 카테고리 삭제" title="' + esc(name) + ' 삭제">×</button>' +
         '</span>';
     }).join('');
+  }
+
+  /* 카테고리 순서 바꾸기 — 내역 입력·고정지출·빠른 입력·필터가 이 순서를 그대로 따릅니다. */
+  function moveCategoryFromSettings(name, kind, dir) {
+    var income = kind === 'income';
+    var res = C.moveCategory(income ? incomeCategories() : expenseCategories(), name, dir, kind);
+    if (!res.ok) return;
+    if (income) state.settings.incomeCategories = res.categories;
+    else state.settings.expenseCategories = res.categories;
+    persist();
+    paintCategorySection(kind);
+    render();
   }
 
   function categorySectionInner() {
@@ -2832,7 +2969,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.6.20 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.7.0 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }
@@ -3495,7 +3632,7 @@
       '<option value="' + TX_METHOD_CUSTOM + '"' + (pickMethod === TX_METHOD_CUSTOM ? ' selected' : '') + '>직접 입력...</option>' +
       '</select>' +
       '<input id="itemMethodCustom" class="tx-method-custom" type="text" data-action="item-method-custom" value="' + esc(customMethod) + '" placeholder="결제수단 직접 입력"' + (pickMethod === TX_METHOD_CUSTOM ? '' : ' hidden') + '>' +
-      (methodOpts.length > 1 ? '' : '<div class="tx-hint tiny">통장·카드는 예비비 탭에서 추가하면 여기 목록에 나와요.</div>') +
+      (methodOpts.length > 1 ? '' : '<div class="tx-hint tiny">통장·카드는 통장·카드 탭에서 추가하면 여기 목록에 나와요.</div>') +
       '</div>' +
       '<div class="field"><label for="itemExpected">예상지출</label><input id="itemExpected" type="text" inputmode="text" value="' + (it && it.expected ? C.won(it.expected) : '') + '" placeholder="0" title="120000+45000 처럼 +로 이어 적으면 합산됩니다"></div>' +
       '<div class="field"><label for="itemActual">실지출</label><input id="itemActual" type="text" inputmode="text" value="' + (it ? (it.actual ? C.won(it.actual) : '') : '') + '" placeholder="0" title="120000+45000 처럼 +로 이어 적으면 합산됩니다"></div>' +
@@ -3546,10 +3683,24 @@
       '<button type="button" class="btn primary" data-action="add-tx" data-date="' + esc(date) + '">＋ 이 날 내역 추가</button>', 'narrow'));
   }
 
-  /* acc 를 넘기면 그 계좌의 구분·이름·기초 잔액을 고치는 “계좌 수정” 모달이 됩니다. */
-  function openAccountModal(acc) {
+  /* acc 를 넘기면 그 계좌의 구분·이름·기초 잔액을 고치는 “계좌 수정” 모달이 됩니다.
+     v1.7.0 — 카드는 여기서 결제일(청구일)과 연결 출금 통장도 고릅니다.
+     opts.kind 를 주면 새로 추가할 때 그 구분(통장·카드)으로 열립니다. */
+  function openAccountModal(acc, opts) {
     var editing = !!acc;
-    var kind = acc ? C.normalizeAccountKind(acc.kind) : 'bank';
+    var o = opts || {};
+    var kind = acc ? C.normalizeAccountKind(acc.kind) : (o.kind === 'card' ? 'card' : 'bank');
+    var curDay = editing ? C.billingDayFor(state.settings.cardBillingDays, acc.name) : 0;
+    var curBank = editing && acc.kind === 'card' ? String(acc.linkedBankId || '') : '';
+    var banks = accountList().filter(function (a) { return a.kind !== 'card'; });
+    var dayOpts = '<option value=""' + (curDay ? '' : ' selected') + '>미설정 (결제일과 같은 날)</option>';
+    for (var d = 1; d <= 31; d++) {
+      dayOpts += '<option value="' + d + '"' + (curDay === d ? ' selected' : '') + '>매월 ' + d + '일</option>';
+    }
+    var bankOpts = '<option value=""' + (curBank ? '' : ' selected') + '>선택 안 함</option>' +
+      banks.map(function (b) {
+        return '<option value="' + esc(b.id) + '"' + (b.id === curBank ? ' selected' : '') + '>' + esc(b.name) + '</option>';
+      }).join('');
     openModal(modalShell(editing ? '계좌 수정' : '계좌 추가',
       '<div class="field"><label>구분</label><div class="seg">' +
       '<button type="button" data-action="acc-kind" data-value="bank" aria-pressed="' + (kind === 'bank') + '">통장</button>' +
@@ -3559,12 +3710,132 @@
       '<input id="accName" type="text" placeholder="예: 생활비 통장 · 국민카드" value="' + (editing ? esc(acc.name) : '') + '"></div>' +
       '<div class="field" style="margin-top:10px"><label for="accOpening">기초 잔액</label>' +
       '<input id="accOpening" type="text" inputmode="numeric" placeholder="0" value="' + (editing && acc.opening ? C.won(acc.opening) : '') + '"></div>' +
+      '<div class="field acc-card-field" id="accBillingField" style="margin-top:10px"' + (kind === 'card' ? '' : ' hidden') + '>' +
+      '<label for="accBillingDay">결제일 (청구일)</label>' +
+      '<select id="accBillingDay">' + dayOpts + '</select>' +
+      '<div class="tx-hint tiny">할부 2회차부터 이 날짜로 담기고, 카드 탭에서 결제 예정일로 보여 줘요. ⚙ 설정 → 💳 카드별 청구일과 같은 값이에요.</div></div>' +
+      '<div class="field acc-card-field" id="accBankField" style="margin-top:10px"' + (kind === 'card' ? '' : ' hidden') + '>' +
+      '<label for="accLinkedBank">연결 출금 통장</label>' +
+      '<select id="accLinkedBank">' + bankOpts + '</select>' +
+      '<div class="tx-hint tiny">' + (banks.length
+        ? '통장 탭에서 이 카드의 출금 예정과 출금 후 예상 잔액을 보여 줘요.'
+        : '통장을 먼저 추가하면 연결할 수 있어요.') + '</div></div>' +
       '<div class="tx-hint" id="accKindHint" style="margin-top:10px"' + (kind === 'card' ? '' : ' hidden') + '>' +
       '카드는 이름을 카드 이름(예: 국민카드)과 같게 두면, 그 카드로 쓴 지출·고정지출을 모아 이번 달 사용액을 결제 예정으로 보여 줘요.' +
       '</div>',
       '<button type="button" class="btn" data-action="close-modal">취소</button>' +
       '<button type="button" class="btn primary" data-action="account-save"' +
       (editing ? ' data-edit-id="' + esc(acc.id) + '"' : '') + '>' + (editing ? '저장' : '추가') + '</button>', 'narrow'));
+  }
+
+  /* 카드 탭의 ＋ 선결제 — 통장에서 카드로 미리 넣는 돈.
+     일반 이체와 달리 카드가 보내는 곳/받는 곳 목록에 나오지 않고, 카드에 기록을 붙여 둡니다.
+     그 통장 잔액에서 -되고, 그 달(날짜의 달) 카드 최종 출금 예정액에서도 -됩니다. */
+  function openPrepayModal(cardId) {
+    var acc = accountById(cardId);
+    if (!acc || acc.kind !== 'card') return;
+    var banks = accountList().filter(function (a) { return a.kind !== 'card'; });
+    var list = (acc.prepayments || []).filter(function (p) { return String(p.date || '').slice(0, 7) === ui.ym; });
+    var rows = list.length ? list.map(function (p) {
+      return '<div class="adj-row"><span>' + esc(p.date.slice(5).replace('-', '.')) + ' · ' + esc(accountName(p.bankId) || '통장') +
+        (p.memo ? ' <span class="tiny muted">' + esc(p.memo) + '</span>' : '') + '</span>' +
+        '<span class="num pos">' + C.won(p.amount) + '원</span>' +
+        '<button type="button" class="gi-del" data-action="card-prepay-del" data-cid="' + esc(acc.id) +
+        '" data-pid="' + esc(p.id) + '" aria-label="선결제 취소">×</button></div>';
+    }).join('') : '<div class="empty-note tiny">이 달에 넣은 선결제가 없어요.</div>';
+    var bankSel = banks.length
+      ? '<select id="prepayBank">' + banks.map(function (b) {
+        return '<option value="' + esc(b.id) + '">' + esc(b.name) + ' (잔액 ' + C.won(accBalance(b, ui.ym)) + '원)</option>';
+      }).join('') + '</select>'
+      : '<div class="tx-hint warn">출금할 통장이 없어요. 통장 탭에서 통장을 먼저 추가해 주세요.</div>';
+    openModal(modalShell(acc.name + ' 선결제',
+      '<div class="tx-hint">통장에서 카드로 미리 넣으면 그 통장 잔액과 이 카드의 <b>최종 출금 예정액</b>에서 함께 빠져요. (날짜의 달 청구서에 반영)</div>' +
+      '<div class="adj-list" style="margin-top:10px">' + rows + '</div>' +
+      '<div class="field" style="margin-top:10px"><label for="prepayDate">날짜</label>' +
+      '<input id="prepayDate" type="date" value="' + esc(ui.ym === C.todayStr().slice(0, 7) ? C.todayStr() : ui.ym + '-01') + '"></div>' +
+      '<div class="field" style="margin-top:10px"><label for="prepayBank">출금할 통장</label>' + bankSel + '</div>' +
+      '<div class="field" style="margin-top:10px"><label for="prepayAmount">금액</label>' +
+      '<input id="prepayAmount" type="text" inputmode="numeric" placeholder="0"></div>' +
+      '<div class="field" style="margin-top:10px"><label for="prepayMemo">내용 (선택)</label>' +
+      '<input id="prepayMemo" type="text" placeholder="예: 카드값 미리 넣기"></div>',
+      '<button type="button" class="btn" data-action="close-modal">닫기</button>' +
+      '<button type="button" class="btn primary" data-action="card-prepay-save" data-id="' + esc(acc.id) + '"' +
+      (banks.length ? '' : ' disabled') + '>선결제 저장</button>', 'narrow'));
+  }
+
+  function savePrepayment(cardId) {
+    var acc = accountById(cardId);
+    if (!acc) return;
+    var dateEl = document.getElementById('prepayDate');
+    var bankEl = document.getElementById('prepayBank');
+    var amountEl = document.getElementById('prepayAmount');
+    var memoEl = document.getElementById('prepayMemo');
+    var date = dateEl ? dateEl.value : '';
+    var bankId = bankEl ? bankEl.value : '';
+    var amount = C.num(amountEl ? amountEl.value : '');
+    if (!date) { toast('날짜를 골라 주세요'); return; }
+    if (!bankId) { toast('출금할 통장을 골라 주세요'); return; }
+    if (!(amount > 0)) { toast('금액을 넣어 주세요'); return; }
+    if (!Array.isArray(acc.prepayments)) acc.prepayments = [];
+    acc.prepayments.push({
+      id: C.uid('prep'), date: date, bankId: bankId, amount: Math.abs(amount),
+      memo: String(memoEl ? memoEl.value.trim() : '')
+    });
+    persist(); closeModal(); render();
+    toast(accountName(bankId) + ' → ' + acc.name + ' 선결제 ' + C.won(amount) + '원을 넣었습니다');
+  }
+
+  /* 카드 탭의 ＋ 청구할인·보정 — 그 달 최종 출금 예정액에서 뺄 금액을 메모와 함께 적어 둡니다. */
+  function openAdjustModal(cardId) {
+    var acc = accountById(cardId);
+    if (!acc || acc.kind !== 'card') return;
+    var list = (acc.adjustments || []).filter(function (a) { return a.ym === ui.ym; });
+    var rows = list.length ? list.map(function (a) {
+      return '<div class="adj-row"><span>' + esc(a.memo || '청구할인·보정') + '</span>' +
+        '<span class="num neg">' + C.won(a.amount) + '원</span>' +
+        '<button type="button" class="gi-del" data-action="card-adj-del" data-id="' + esc(acc.id) +
+        '" data-aid="' + esc(a.id) + '" aria-label="청구할인 삭제">×</button></div>';
+    }).join('') : '<div class="empty-note tiny">이 달에 넣은 청구할인·보정이 없어요.</div>';
+    openModal(modalShell(acc.name + ' 청구할인·보정',
+      '<div class="tx-hint">통신비 청구할인처럼 실제 청구서에서 빠지는 금액을 적어 두면 ' + esc(C.parseYM(ui.ym).month) + '월 최종 출금 예정액에서 빠져요.</div>' +
+      '<div class="adj-list" style="margin-top:10px">' + rows + '</div>' +
+      '<div class="field" style="margin-top:10px"><label for="adjAmount">차감 금액</label>' +
+      '<input id="adjAmount" type="text" inputmode="numeric" placeholder="예: 5,000"></div>' +
+      '<div class="field" style="margin-top:10px"><label for="adjMemo">메모 (선택)</label>' +
+      '<input id="adjMemo" type="text" placeholder="예: 통신비 청구할인"></div>',
+      '<button type="button" class="btn" data-action="close-modal">닫기</button>' +
+      '<button type="button" class="btn primary" data-action="card-adj-add" data-id="' + esc(acc.id) + '">추가</button>', 'narrow'));
+  }
+
+  function addAdjustment(cardId) {
+    var acc = accountById(cardId);
+    if (!acc) return;
+    var amount = Math.abs(C.num(document.getElementById('adjAmount').value));
+    var memo = document.getElementById('adjMemo').value.trim();
+    if (!(amount > 0)) { toast('차감 금액을 넣어 주세요'); return; }
+    if (!Array.isArray(acc.adjustments)) acc.adjustments = [];
+    acc.adjustments.push({ id: C.uid('adj'), ym: ui.ym, amount: -amount, memo: memo });
+    persist(); render(); openAdjustModal(cardId);
+    toast('청구할인 ' + C.won(amount) + '원을 넣었습니다');
+  }
+
+  function removeAdjustment(cardId, adjId) {
+    var acc = accountById(cardId);
+    if (!acc || !Array.isArray(acc.adjustments)) return;
+    acc.adjustments = acc.adjustments.filter(function (a) { return a.id !== adjId; });
+    persist(); render();
+    var modalOpen = !!document.querySelector('#modalRoot .modal');
+    if (modalOpen) openAdjustModal(cardId);
+  }
+
+  function removePrepayment(cardId, prepId) {
+    var acc = accountById(cardId);
+    if (!acc || !Array.isArray(acc.prepayments)) return;
+    acc.prepayments = acc.prepayments.filter(function (p) { return p.id !== prepId; });
+    persist(); render();
+    var modalOpen = !!document.querySelector('#modalRoot .modal');
+    if (modalOpen) openPrepayModal(cardId);
+    toast('선결제를 취소했습니다');
   }
 
   /* ================================================================ 이벤트 */
@@ -3769,11 +4040,13 @@
         break;
       }
 
-      /* 카테고리 관리 — 추가·삭제 */
+      /* 카테고리 관리 — 추가·삭제·순서 */
       case 'add-expense-cat': addCategoryFromSettings('expense'); break;
       case 'add-income-cat': addCategoryFromSettings('income'); break;
       case 'remove-expense-cat': removeCategoryFromSettings(el.getAttribute('data-cat'), 'expense'); break;
       case 'remove-income-cat': removeCategoryFromSettings(el.getAttribute('data-cat'), 'income'); break;
+      case 'move-expense-cat': moveCategoryFromSettings(el.getAttribute('data-cat'), 'expense', Number(el.getAttribute('data-dir'))); break;
+      case 'move-income-cat': moveCategoryFromSettings(el.getAttribute('data-cat'), 'income', Number(el.getAttribute('data-dir'))); break;
 
       /* 앱 잠금 */
       case 'lock-key': lockPress(el.getAttribute('data-key')); break;
@@ -3928,23 +4201,21 @@
         break;
       }
       case 'tx-quick-account': {
-        /* 이체 모달 안에서 계좌를 바로 추가하고, 입력하던 값을 그대로 이어받습니다 */
+        /* 이체 모달 안에서 통장을 바로 추가하고, 입력하던 값을 그대로 이어받습니다 (v1.7.0: 카드는 이체 목록에 넣지 않아 통장만 추가) */
         var qName = document.getElementById('txQuickAccName');
-        var qKind = document.getElementById('txQuickAccKind');
         var quickName = qName ? qName.value.trim() : '';
-        if (!quickName) { toast('계좌 이름을 입력해 주세요'); break; }
+        if (!quickName) { toast('통장 이름을 입력해 주세요'); break; }
         var draft = txDraftFromForm();
         var newAcc = {
-          id: C.uid('acc'), name: quickName,
-          kind: (qKind && qKind.value === 'card') ? 'card' : 'bank',
-          opening: 0, entries: []
+          id: C.uid('acc'), name: quickName, kind: 'bank',
+          opening: 0, entries: [], linkedBankId: '', adjustments: [], prepayments: []
         };
         state.accounts.push(newAcc);
         persist();
-        /* 받는 곳이 비었거나 보내는 곳과 같았으면 방금 만든 계좌를 받는 곳으로 */
+        /* 받는 곳이 비었거나 보내는 곳과 같았으면 방금 만든 통장을 받는 곳으로 */
         if (!draft.to || draft.to === draft.from) draft.to = newAcc.id;
         openTxModal({ draft: draft });
-        toast('계좌를 추가했습니다');
+        toast('통장을 추가했습니다');
         break;
       }
       case 'tx-quick-bank': {
@@ -3953,7 +4224,10 @@
         var bankName = quName ? quName.value.trim() : '';
         if (!bankName) { toast('통장 이름을 입력해 주세요'); break; }
         var bankDraft = txDraftFromForm();
-        var newBank = { id: C.uid('acc'), name: bankName, kind: 'bank', opening: 0, entries: [] };
+        var newBank = {
+          id: C.uid('acc'), name: bankName, kind: 'bank', opening: 0, entries: [],
+          linkedBankId: '', adjustments: [], prepayments: []
+        };
         state.accounts.push(newBank);
         persist();
         bankDraft.toAccount = newBank.id;
@@ -3965,7 +4239,7 @@
       /* 고정지출 */
       case 'clear-fixed-actual': {
         /* 이번 달 고정지출의 예상금액은 그대로 두고 실지출만 0원으로 비웁니다.
-           다른 달·월별 가계부 내역·예비비·자산은 건드리지 않습니다. */
+           다른 달·월별 가계부 내역·통장·카드·자산은 건드리지 않습니다. */
         var cf = C.fixedTotals(ensureMonth(ui.ym));
         if (!cf.itemCount || !cf.actual) { toast('비울 실지출 내역이 없습니다'); break; }
         if (!window.confirm('이번 달 고정지출의 예상금액은 그대로 두고 실지출만 모두 0원으로 비울까요?')) break;
@@ -4092,14 +4366,34 @@
         break;
       }
 
-      /* 예비비 */
-      case 'add-account': openAccountModal(); break;
+      /* 통장·카드 */
+      case 'add-account': openAccountModal(null, { kind: 'bank' }); break;
+      case 'add-bank': openAccountModal(null, { kind: 'bank' }); break;
+      case 'add-card': openAccountModal(null, { kind: 'card' }); break;
       case 'acc-kind': {
         Array.prototype.forEach.call(el.parentElement.children, function (b) { b.setAttribute('aria-pressed', String(b === el)); });
+        var isCardKind = el.getAttribute('data-value') === 'card';
         var kindHint = document.getElementById('accKindHint');
-        if (kindHint) kindHint.hidden = el.getAttribute('data-value') !== 'card';
+        if (kindHint) kindHint.hidden = !isCardKind;
+        var billField = document.getElementById('accBillingField');
+        if (billField) billField.hidden = !isCardKind;
+        var bankField = document.getElementById('accBankField');
+        if (bankField) bankField.hidden = !isCardKind;
         break;
       }
+      case 'move-account': {
+        var moved = C.moveAccount(state.accounts, el.getAttribute('data-id'), Number(el.getAttribute('data-dir')));
+        if (!moved.ok) break;
+        state.accounts = moved.accounts;
+        persist(); render();
+        break;
+      }
+      case 'card-prepay': openPrepayModal(el.getAttribute('data-id')); break;
+      case 'card-prepay-save': savePrepayment(el.getAttribute('data-id')); break;
+      case 'card-prepay-del': removePrepayment(el.getAttribute('data-cid'), el.getAttribute('data-pid')); break;
+      case 'card-adj-open': openAdjustModal(el.getAttribute('data-id')); break;
+      case 'card-adj-add': addAdjustment(el.getAttribute('data-id')); break;
+      case 'card-adj-del': removeAdjustment(el.getAttribute('data-id'), el.getAttribute('data-aid')); break;
       case 'edit-account': {
         var eid0 = el.getAttribute('data-id');
         var editAcc = accountById(eid0);
@@ -4112,16 +4406,34 @@
         var opening = C.num(document.getElementById('accOpening').value);
         var kindEl = document.querySelector('[data-action="acc-kind"][aria-pressed="true"]');
         var accKind = kindEl ? C.normalizeAccountKind(kindEl.getAttribute('data-value')) : 'bank';
+        var dayEl2 = document.getElementById('accBillingDay');
+        var linkedEl = document.getElementById('accLinkedBank');
+        var billingDay = accKind === 'card' && dayEl2 ? Number(dayEl2.value) || 0 : 0;
+        var linkedBankId = accKind === 'card' && linkedEl ? String(linkedEl.value || '') : '';
         var editId = el.getAttribute('data-edit-id');
         var target = editId ? accountById(editId) : null;
+        /* 카드 결제일은 설정 → 카드별 청구일과 같은 값을 씀 */
+        if (accKind === 'card') {
+          var days = C.normalizeCardBillingDays(state.settings.cardBillingDays);
+          var cardKey = C.cardNameOf(an, days) || C.normalizeCardName(an);
+          if (billingDay) days[cardKey] = billingDay;
+          else if (days.hasOwnProperty(cardKey)) days[cardKey] = null;
+          state.settings.cardBillingDays = days;
+        }
         if (target) {
           target.name = an;
           target.kind = accKind;
           target.opening = opening;
+          target.linkedBankId = linkedBankId;
+          if (!Array.isArray(target.adjustments)) target.adjustments = [];
+          if (!Array.isArray(target.prepayments)) target.prepayments = [];
           persist(); closeModal(); render(); toast('계좌를 수정했습니다');
           break;
         }
-        state.accounts.push({ id: C.uid('acc'), name: an, kind: accKind, opening: opening, entries: [] });
+        state.accounts.push({
+          id: C.uid('acc'), name: an, kind: accKind, opening: opening, entries: [],
+          linkedBankId: linkedBankId, adjustments: [], prepayments: []
+        });
         persist(); closeModal(); render(); toast(accKind === 'card' ? '카드를 추가했습니다' : '통장을 추가했습니다');
         break;
       }
@@ -4132,7 +4444,20 @@
         var usedBy = C.accountTransfers(state.months, aid).length;
         var delMsg = '“' + acc.name + '” ' + (acc.kind === 'card' ? '카드를' : '통장을') + ' 삭제할까요?';
         if (usedBy) delMsg += '\n이 계좌로 만든 이체 ' + usedBy + '건은 월별 내역에 그대로 남습니다.';
+        if (acc.kind === 'card') {
+          var prepN = (acc.prepayments || []).length, adjN = (acc.adjustments || []).length;
+          if (prepN || adjN) delMsg += '\n이 카드에 넣은 선결제 ' + prepN + '건·청구할인 ' + adjN + '건도 함께 지워져 통장 잔액이 다시 늘어납니다.';
+        }
+        var linkedToThis = acc.kind !== 'card' ? accountList().filter(function (c) { return c.kind === 'card' && c.linkedBankId === aid; }).length : 0;
+        if (linkedToThis) delMsg += '\n이 통장에 연결된 카드 ' + linkedToThis + '개의 연결이 풀립니다(카드 값은 그대로 남아요).';
+        var prepFromThis = acc.kind !== 'card' ? C.prepayNet(state.accounts, aid) : 0;
+        if (prepFromThis) delMsg += '\n이 통장에서 카드로 넣은 선결제 ' + C.won(prepFromThis) + '원 기록도 함께 지워집니다.';
         if (!window.confirm(delMsg)) break;
+        state.accounts.forEach(function (a) {
+          if (!a || a.kind !== 'card') return;
+          if (a.linkedBankId === aid) a.linkedBankId = '';
+          if (Array.isArray(a.prepayments)) a.prepayments = a.prepayments.filter(function (p) { return p.bankId !== aid; });
+        });
         state.accounts = state.accounts.filter(function (a) { return a.id !== aid; });
         persist(); render(); toast('계좌를 삭제했습니다');
         break;
@@ -4195,7 +4520,7 @@
         break;
       }
       case 'reset-keep-expected': {
-        if (!window.confirm('이번 달 기록을 지우고 고정지출은 예상 금액만 남길까요?\n(머저 JSON 내보내기로 백업을 권장합니다. 수입·지출 내역, 월급, 예비비·자산이 비워지고 지난달 이전 기록도 모두 사라집니다. Gemini 키와 클라우드 연결은 그대로 유지됩니다)')) break;
+        if (!window.confirm('이번 달 기록을 지우고 고정지출은 예상 금액만 남길까요?\n(머저 JSON 내보내기로 백업을 권장합니다. 수입·지출 내역, 월급, 통장·카드·자산이 비워지고 지난달 이전 기록도 모두 사라집니다. Gemini 키와 클라우드 연결은 그대로 유지됩니다)')) break;
         var newYm = C.isYM(ui.ym) ? ui.ym : C.todayStr().slice(0, 7);
         state = C.resetKeepFixedExpected(state, newYm);
         persist();
@@ -4206,7 +4531,7 @@
         break;
       }
       case 'clear-keep-cards': {
-        if (!window.confirm('모든 수입·지출 내역, 고정지출 금액, 예비비·자산을 지우고 카드 분류만 남길까요?\n(Gemini 키와 클라우드 동기화 연결은 그대로 유지됩니다)')) break;
+        if (!window.confirm('모든 수입·지출 내역, 고정지출 금액, 통장·카드·자산을 지우고 카드 분류만 남길까요?\n(Gemini 키와 클라우드 동기화 연결은 그대로 유지됩니다)')) break;
         var keepYm = C.isYM(ui.ym) ? ui.ym : C.todayStr().slice(0, 7);
         state = C.clearDataKeepCards(state, keepYm);
         persist();

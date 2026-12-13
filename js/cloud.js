@@ -480,10 +480,11 @@
     });
     settings.cardBillingDays = billDays;
     /* 계좌 구분(kind)이 없던 시절(v1.6.6 이전)에 올린 클라우드 기록은 '통장'으로 보고 비교합니다 —
-       구분 칸을 추가했다는 이유로 다르다고 판단하지 않도록. */
+       구분 칸을 추가했다는 이유로 다르다고 판단하지 않도록.
+       카드의 연결 통장·청구할인·선결제(v1.7.0)는 값이 있을 때만 넣어, 없던 기록과도 같게 비교합니다. */
     var accounts = (Array.isArray(s.accounts) ? s.accounts : []).map(function (a) {
       var o = a || {};
-      return {
+      var out = {
         id: o.id,
         name: o.name,
         kind: o.kind === 'card' ? 'card' : 'bank',
@@ -491,6 +492,19 @@
         color: o.color,
         entries: o.entries || []
       };
+      var core = root.SosoCore;
+      if (o.linkedBankId) out.linkedBankId = String(o.linkedBankId);
+      var adj = (core && core.normalizeAdjustments) ? core.normalizeAdjustments(o.adjustments) : [];
+      if (adj.length) {
+        out.adjustments = adj.map(function (x) { return { id: x.id, ym: x.ym, amount: x.amount, memo: x.memo }; })
+          .sort(function (x, y) { return String(x.id).localeCompare(String(y.id)); });
+      }
+      var pre = (core && core.normalizePrepayments) ? core.normalizePrepayments(o.prepayments) : [];
+      if (pre.length) {
+        out.prepayments = pre.map(function (x) { return { id: x.id, date: x.date, bankId: x.bankId, amount: x.amount, memo: x.memo }; })
+          .sort(function (x, y) { return String(x.id).localeCompare(String(y.id)); });
+      }
+      return out;
     });
     return JSON.stringify({ theme: s.theme, settings: settings, months: s.months || {}, accounts: accounts });
   }
