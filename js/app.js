@@ -191,7 +191,7 @@
     ui.year = Number(ym.slice(0, 4));
     ui.tab = 'monthly';
     ui.mode = 'normal';
-    ui.filter = { q: '', type: 'all', cat: 'all', hideFixed: true };
+    ui.filter = { q: '', type: 'all', cat: 'all', hideFixed: false };
   }
 
   function setMonth(month) {
@@ -313,7 +313,7 @@
       year: Number(savedUI.year) || Number(startYM.slice(0, 4)),
       mode: quickRequested() && !receiptRequested() ? 'quick' : 'normal',
       quick: quickDefaults(savedUI),
-      filter: { q: '', type: 'all', cat: 'all', hideFixed: true },
+      filter: { q: '', type: 'all', cat: 'all', hideFixed: false },
       /* 고정지출 보기 방식 — 'group'(카테고리별, 저장 값은 예전 그대로) / 'method'(결제 수단별) */
       fixedView: savedUI.fixedView === 'method' ? 'method' : 'group',
       receipt: null,
@@ -511,7 +511,7 @@
 
   function accountOptionLabel(acc) {
     return '[' + C.accountKindLabel(acc.kind) + '] ' + acc.name +
-      ' (현재 잔액 ' + C.won(accBalance(acc)) + '원)';
+      ' (현재 잔액 ' + C.won(accBalance(acc, ui.ym)) + '원)';
   }
 
   /* 이체 한 건의 '보내는 곳 → 받는 곳' */
@@ -1070,23 +1070,29 @@
       var series = C.accountSeries(acc, { months: state.months }).slice(-12).map(function (pt) {
         return { label: pt.date ? pt.date.slice(5).replace('-', '.') : '기초', value: pt.balance };
       });
-      /* 직접 기록한 입출금·이체·수입 입금을 날짜순으로 함께 보여 줍니다 */
+      /* 직접 기록한 입출금·이체·수입 입금·결제 지출을 날짜순으로 함께 보여 줍니다 */
       var moves = C.accountMoves(acc, state.months);
       var moveHTML = moves.length ? moves.map(function (mv) {
         var del = mv.kind === 'entry'
           ? '<button type="button" class="gi-del" data-action="del-entry" data-id="' + esc(acc.id) + '" data-eid="' + esc(mv.id) + '" aria-label="기록 삭제">×</button>'
           : (mv.kind === 'transfer'
             ? '<button type="button" class="gi-del" data-action="del-transfer-tx" data-id="' + esc(mv.id) + '" aria-label="이체 내역 삭제">×</button>'
-            : '<button type="button" class="gi-del" data-action="del-tx" data-id="' + esc(mv.id) + '" aria-label="수입 내역 삭제">×</button>');
+            : (mv.kind === 'expense' && mv.fixed
+              /* 고정지출에서 온 지출은 고정지출 탭에서 고치고 지우므로 별도 버튼 없이 표시만 */
+              ? ''
+              : '<button type="button" class="gi-del" data-action="del-tx" data-id="' + esc(mv.id) + '" aria-label="내역 삭제">×</button>'));
         var badge = mv.kind === 'transfer'
           ? '<span class="badge-transfer">⇄ 이체</span> '
-          : (mv.kind === 'income' ? '<span class="badge-income">수입</span> ' : '');
+          : (mv.kind === 'income'
+            ? '<span class="badge-income">수입</span> '
+            : (mv.kind === 'expense' ? '<span class="badge-expense">지출</span> ' : ''));
         var label = mv.memo
           || (mv.kind === 'transfer' ? ('이체 · ' + accountName(mv.other))
-            : (mv.kind === 'income' ? (mv.category || '수입') : '–'));
-        return '<div class="acc-entry' + (mv.kind === 'transfer' ? ' acc-transfer' : (mv.kind === 'income' ? ' acc-income' : '')) + '">' +
+            : (mv.kind === 'income' ? (mv.category || '수입')
+              : (mv.kind === 'expense' ? (mv.category || '지출') : '–')));
+        return '<div class="acc-entry' + (mv.kind === 'transfer' ? ' acc-transfer' : (mv.kind === 'income' ? ' acc-income' : (mv.kind === 'expense' ? ' acc-expense' : ''))) + '">' +
           '<span class="muted tiny">' + esc(mv.date ? mv.date.slice(5) : '–') + '</span>' +
-          '<span>' + badge + esc(label) + '</span>' +
+          '<span>' + badge + esc(label) + (mv.fixed ? ' <span class="gi-src">고정지출</span>' : '') + '</span>' +
           '<span class="num ' + (mv.amount >= 0 ? 'pos' : 'neg') + '">' + (mv.amount >= 0 ? '+' : '') + C.won(mv.amount) + '</span>' +
           del + '</div>';
       }).join('') : '<div class="empty-note tiny">입출금 기록이 없습니다.</div>';
@@ -1116,8 +1122,10 @@
           '<div class="bill-actions">' + editBtn + delBtn + '</div></div>';
       } else {
         sub = '기초 ' + C.won(acc.opening) + '원 · 기록 ' + (acc.entries || []).length + '건';
-        var netNote = (incomeIn || net)
-          ? ' · 수입 ' + (incomeIn > 0 ? '+' : '') + C.won(incomeIn) + '원 · 이체 ' + (net > 0 ? '+' : '') + C.won(net) + '원 자동 반영'
+        var expOut = C.expenseNet(state.months, acc);
+        var netNote = (incomeIn || net || expOut)
+          ? ' · 수입 ' + (incomeIn > 0 ? '+' : '') + C.won(incomeIn) + '원 · 이체 ' + (net > 0 ? '+' : '') + C.won(net) + '원' +
+            (expOut ? ' · 지출 -' + C.won(expOut) + '원' : '') + ' 자동 반영'
           : '';
         head = '<header><div><div class="acc-name"><span class="badge-kind bank">' +
           C.accountKindLabel(acc.kind) + '</span>' + esc(acc.name) + '</div>' +
@@ -1148,14 +1156,14 @@
       '<div class="bill-sum">' +
       '<div class="bill-sum-item"><div class="bill-sum-label">통장 합계</div>' +
       '<div class="bill-sum-value">' + C.won(total) + '<small>원</small></div>' +
-      '<div class="bill-sum-sub">통장 ' + banks.length + '개 · 기초 + 입출금 + 이체 + 수입</div></div>' +
+      '<div class="bill-sum-sub">통장 ' + banks.length + '개 · 기초 + 입출금 + 이체 + 수입 - 지출</div></div>' +
       '<div class="bill-sum-item"><div class="bill-sum-label">' + esc(p.month + '월 카드 결제 예정 합계 (' + prevP.month + '월 사용분)') + '</div>' +
       '<div class="bill-sum-value neg">-' + C.won(cardDue) + '<small>원</small></div>' +
       '<div class="bill-sum-sub">' + (cardAccs.length
         ? '카드 ' + cardAccs.length + '개 · ' + p.month + '월 청구 예정'
         : '등록된 카드가 없습니다') + '</div></div>' +
       '</div>' +
-      '<div class="tiny muted bill-note">※ 할부는 1회차가 결제한 달 사용액에 들어가고, 2회차부터는 카드 청구일 기준 그 달 사용액으로 잡혀 다음 달에 결제돼요. 이체는 보내는 곳(–)·받는 곳(+) 잔액에 자동으로 반영되고 월 지출 합계에는 들어가지 않아요. 수입에 입금 통장을 고르면 그 통장 잔액에 +금액이 반영돼요.</div>' +
+      '<div class="tiny muted bill-note">※ 할부는 1회차가 결제한 달 사용액에 들어가고, 2회차부터는 카드 청구일 기준 그 달 사용액으로 잡혀 다음 달에 결제돼요. 이체는 보내는 곳(–)·받는 곳(+) 잔액에 자동으로 반영되고 월 지출 합계에는 들어가지 않아요. 수입에 입금 통장을 고르면 그 통장 잔액에 +금액이 반영돼요. 결제 수단을 통장으로 고른 지출·고정지출은 그 통장 잔액과 최근 입출금에 -금액으로 반영되고, 카드로 고른 지출은 카드 결제 예정액에 들어가요.</div>' +
       (prevSaved || !cardAccs.length ? ''
         : '<div class="tiny muted bill-note">※ ' + prevP.month + '월 기록이 아직 없어 전월 사용분이 0원으로 계산돼요. ' + prevP.month + '월 지출을 넣으면 ' + p.month + '월 결제 예정이 자동으로 채워져요.</div>') +
       '</section>' +
@@ -2824,7 +2832,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.6.18 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.6.19 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }

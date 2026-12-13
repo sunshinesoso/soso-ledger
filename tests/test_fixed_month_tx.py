@@ -270,8 +270,10 @@ def main():
         kpi = kpi_expense(page)
         check('화면 이번 달 총 지출도 17,000원 · 고정 17,000 + 변동 0',
               bool(kpi) and '17,000' in kpi[0] and '변동 0' in kpi[1], kpi)
-        page.click('[data-action="toggle-fixed"]')   # 고정지출 행까지 펼쳐서 봅니다
-        page.wait_for_timeout(300)
+        # v1.6.19 — 고정지출 행은 월별 가계부에 기본으로 함께 보입니다(버튼은 ‘고정지출 숨기기’)
+        check('기본: 고정지출 숨기기 버튼',
+              '고정지출 숨기기' in page.locator('[data-action="toggle-fixed"]').inner_text(),
+              page.locator('[data-action="toggle-fixed"]').inner_text())
         check('표에 고정지출 한 줄로만(이중 없음)', page.locator('#txBody tr', has_text='넷플릭스').count() == 1,
               page.locator('#txBody tr', has_text='넷플릭스').count())
         check('표 합계도 17,000 한 번', '17,000' in page.locator('#txBody').inner_text(), page.locator('#txBody').inner_text())
@@ -426,8 +428,7 @@ def main():
         check('v1.6.17: 11월 총 지출 225,050 (고정만)', total_expense(month(page, '2026-11')) == 225050,
               total_expense(month(page, '2026-11')))
 
-        page.click('[data-action="toggle-fixed"]')
-        page.wait_for_timeout(350)
+        # v1.6.19 — 고정지출 행이 기본으로 보입니다
         check('v1.6.17: 11월 표에 교원 세 줄', page.locator('#txBody tr:has-text("교원")').count() == 3,
               page.locator('#txBody tr:has-text("교원")').count())
         check('v1.6.17: 세 줄 모두 고정지출 배지', page.locator('#txBody tr .badge-fixed').count() == 3,

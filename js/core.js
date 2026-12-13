@@ -906,7 +906,70 @@
     return accountIncomes(months, accountId).reduce(function (s, t) { return s + t.amount; }, 0);
   }
 
-  /* 계좌의 모든 입출금 내역 — 직접 기록한 입출금(entry) + 이체 + 수입 입금을 한 목록으로.
+  /* 결제수단 칸에 저장된 값이 이 계좌를 가리키는지 봅니다.
+     txMethodOptions가 저장하는 값은 계좌 이름 그대로라 이름으로 맞추고,
+     공백·대소문자는 무시하며(‘생활비통장’ = ‘생활비 통장’), 예전 기록처럼 계좌 id로 남아 있어도 같은 계좌로 봅니다. */
+  function methodMatchesAccount(method, acc) {
+    var m = String(method == null ? '' : method).replace(/\s+/g, '').toLowerCase();
+    if (!m) return false;
+    var a = acc || {};
+    var name = String(a.name == null ? '' : a.name).replace(/\s+/g, '').toLowerCase();
+    if (name && m === name) return true;
+    var id = String(a.id == null ? '' : a.id).replace(/\s+/g, '').toLowerCase();
+    return !!(id && m === id);
+  }
+
+  /* 한 통장에서 결제수단으로 빠져나간 지출 — 일반 지출(t.type === 'expense')과
+     고정지출 실지출(actual) 중 결제수단이 이 통장인 것을 한 목록으로 모읍니다.
+     - 금액은 통장에서 나간 돈이라 +금액으로 돌려주고 방향은 dir: 'out' 입니다.
+     - 고정지출은 날짜가 그 달 ‘매달 지출 일자’(말일 포함)이고, 지출일을 정하지 않은 항목은 '' 입니다.
+     - 카드 계좌는 전월 사용분을 cardUsage로 따로 빼므로 여기서는 비웁니다(두 번 빼지 않도록).
+     - 고정지출로 등록하면 일반 지출(m.txs)에서는 빠지므로(v1.6.16) 두 목록을 각각 모으면 겹치지 않습니다.
+     - 저축(kind === 'saving')은 지출이 아니라 저축이라 여기서 세지 않습니다. */
+  function accountExpenses(months, acc) {
+    var a = (typeof acc === 'string') ? { name: acc } : (acc || {});
+    var out = [];
+    if (a.kind === 'card') return out;
+    var map = (months && typeof months === 'object') ? months : {};
+    Object.keys(map).sort().forEach(function (key) {
+      if (!isYM(key)) return;
+      var m = map[key] || {};
+      (m.txs || []).forEach(function (t) {
+        if (!t || t.type !== 'expense') return;
+        if (!methodMatchesAccount(t.method, a)) return;
+        out.push({
+          id: t.id, ym: key, date: String(t.date || '').slice(0, 10),
+          memo: String(t.memo || ''), category: String(t.category || ''),
+          amount: num(t.amount), dir: 'out', kind: 'expense', fixed: false, tx: t
+        });
+      });
+      (m.fixedGroups || []).forEach(function (g) {
+        if (!g) return;
+        (g.items || []).forEach(function (it, idx) {
+          if (!it || it.kind === 'saving') return;
+          var amt = num(it.actual);
+          if (!(amt > 0)) return;
+          if (!methodMatchesAccount(it.method, a)) return;
+          var day = fixedDayOfMonth(it.day, key);
+          out.push({
+            id: it.id || ('fixed-' + key + '-' + idx),
+            ym: key, date: day ? dateStr(key, day) : '',
+            memo: String(it.name || ''), category: String(it.category || ''),
+            amount: amt, dir: 'out', kind: 'expense', fixed: true,
+            group: String(g.name || ''), item: it
+          });
+        });
+      });
+    });
+    return out;
+  }
+
+  /* 결제수단이 이 통장인 지출 합계 (통장에서 나간 돈이라 양수) */
+  function expenseNet(months, acc) {
+    return accountExpenses(months, acc).reduce(function (s, e) { return s + e.amount; }, 0);
+  }
+
+  /* 계좌의 모든 입출금 내역 — 직접 기록한 입출금(entry) + 이체 + 수입 입금 + 결제 지출을 한 목록으로.
      금액은 통장 입장에서 + (들어옴) / - (나감) 이고, 최근 날짜가 먼저 옵니다. */
   function accountMoves(acc, months) {
     var a = acc || {};
@@ -931,6 +994,13 @@
         category: t.category, amount: t.amount, kind: 'income', dir: 'in'
       });
     });
+    /* 결제수단으로 통장에서 나간 지출 — 잔액에서 빠지는 것과 같은 금액을 -로 보여 줍니다 */
+    accountExpenses(months, a).forEach(function (e) {
+      out.push({
+        id: e.id, ym: e.ym, date: e.date, memo: e.memo, category: e.category,
+        amount: -e.amount, kind: 'expense', dir: 'out', fixed: e.fixed, group: e.group
+      });
+    });
     out.sort(function (x, y) {
       var d = String(y.date).localeCompare(String(x.date));
       if (d !== 0) return d;
@@ -939,9 +1009,10 @@
     return out;
   }
 
-  /* 계좌 잔액 = 기초 잔액 + 직접 기록한 입출금 + 이체(-/+) + 그 통장으로 들어온 수입(+)
-     opts.months 를 주면 그 달들에 담긴 이체·수입 내역을 함께 셉니다.
-     opts.cardUsage 를 주면 카드 계좌에서 그 금액(전월 사용분 = 이번 달 결제 예정)을 빼서 보여 줍니다. */
+  /* 계좌 잔액 = 기초 잔액 + 직접 기록한 입출금 + 이체(-/+) + 그 통장으로 들어온 수입(+) - 그 통장으로 결제한 지출(-)
+     opts.months 를 주면 그 달들에 담긴 이체·수입·결제 지출 내역을 함께 셉니다.
+     opts.cardUsage 를 주면 카드 계좌에서 그 금액(전월 사용분 = 이번 달 결제 예정)을 빼서 보여 줍니다.
+     카드 계좌는 결제 예정액(cardUsage)으로 이미 빼므로 결제 지출을 또 빼지 않습니다. */
   function accountBalance(acc, opts) {
     var a = acc || {};
     var o = opts || {};
@@ -950,6 +1021,7 @@
     if (o.months) {
       bal += transferNet(o.months, a.id);
       bal += incomeNet(o.months, a.id);
+      if (a.kind !== 'card') bal -= expenseNet(o.months, a);
     }
     if (o.cardUsage) bal -= Math.abs(num(o.cardUsage));
     return bal;
@@ -978,6 +1050,13 @@
           date: t.date,
           amount: t.amount,
           memo: '수입' + (t.memo ? ' · ' + t.memo : (t.category ? ' · ' + t.category : ''))
+        });
+      });
+      accountExpenses(o.months, a).forEach(function (e) {
+        moves.push({
+          date: e.date,
+          amount: -e.amount,
+          memo: '지출' + (e.memo ? ' · ' + e.memo : (e.category ? ' · ' + e.category : ''))
         });
       });
     }
@@ -1794,6 +1873,7 @@
     accountTransfers: accountTransfers, transferNet: transferNet,
     cardUsage: cardUsage, cardUsageDetail: cardUsageDetail, cardNameOf: cardNameOf,
     accountIncomes: accountIncomes, incomeNet: incomeNet, accountMoves: accountMoves,
+    accountExpenses: accountExpenses, expenseNet: expenseNet, methodMatchesAccount: methodMatchesAccount,
     INSTALLMENT_MONTHS: INSTALLMENT_MONTHS,
     INSTALLMENT_MIN: INSTALLMENT_MIN, INSTALLMENT_MAX: INSTALLMENT_MAX,
     instMonths: instMonths, instAmounts: instAmounts, instLabel: instLabel,

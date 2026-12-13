@@ -479,6 +479,131 @@
     eq('수입+이체: 계좌 입출금 순서(최근 먼저)', C.accountMoves(mixState.accounts[0], mixState.months).map(function (mv) { return mv.kind; }),
       ['transfer', 'entry', 'income']);
 
+    /* ---------------------------------------------------- 통장 결제 지출 반영 (v1.6.19) */
+    /* 결제수단을 통장으로 고른 지출·고정지출은 그 통장 잔액과 최근 입출금에 -로 반영됩니다 */
+    var payState = C.normalizeState({
+      months: {
+        '2026-11': {
+          ym: '2026-11',
+          txs: [
+            { id: 'pv1', date: '2026-11-20', type: 'expense', category: '식비', memo: '11월 장보기', amount: 80000, method: '생활비 통장' }
+          ],
+          fixedGroups: []
+        },
+        '2026-12': {
+          ym: '2026-12', salary: 5000000,
+          txs: [
+            /* 통장으로 결제 */
+            { id: 'pe1', date: '2026-12-03', type: 'expense', category: '식비', memo: '하나로마트', amount: 54000, method: '생활비 통장' },
+            { id: 'pe2', date: '2026-12-07', type: 'expense', category: '생필품', memo: '세제', amount: 12000, method: '생활비통장' },
+            { id: 'pe3', date: '2026-12-09', type: 'expense', category: '교통', memo: '주유', amount: 60000, method: 'acc-living' },
+            /* 카드 결제·현금·수입·이체는 통장 지출이 아님 */
+            { id: 'pc1', date: '2026-12-05', type: 'expense', category: '식비', memo: '카드 외식', amount: 30000, method: '국민카드' },
+            { id: 'pc2', date: '2026-12-06', type: 'expense', category: '식비', memo: '현금 커피', amount: 5000, method: '현금' },
+            { id: 'pi1', date: '2026-12-01', type: 'income', category: '급여', memo: '월급', amount: 3000000, to: 'acc-living' },
+            { id: 'pt1', date: '2026-12-10', type: 'transfer', from: 'acc-living', to: 'acc-card', amount: 200000, memo: '카드값' }
+          ],
+          fixedGroups: [
+            { id: 'pg1', name: '주거·공과금', items: [
+              { id: 'pf1', name: '관리비', expected: 150000, actual: 148000, category: '주거·공과금', kind: 'fixed', day: 5, method: '생활비 통장' },
+              { id: 'pf2', name: '가스', expected: 40000, actual: 42000, category: '주거·공과금', kind: 'fixed', day: 'last', method: '생활비 통장' }
+            ] },
+            { id: 'pg2', name: '저축', items: [
+              { id: 'pf3', name: '적금', expected: 100000, actual: 100000, category: '저축', kind: 'saving', day: 25, method: '생활비 통장' }
+            ] },
+            { id: 'pg3', name: '국민카드', items: [
+              { id: 'pf4', name: '통신비', expected: 50000, actual: 50000, category: '통신', kind: 'fixed', day: 15, method: '국민카드' }
+            ] }
+          ]
+        }
+      },
+      accounts: [
+        { id: 'acc-living', name: '생활비 통장', opening: 2000000, entries: [] },
+        { id: 'acc-card', name: '국민카드', kind: 'card', opening: 0, entries: [] }
+      ]
+    });
+    var payBank = payState.accounts[0];
+    var payCard = payState.accounts[1];
+    var payM12 = payState.months['2026-12'];
+    eq('통장 지출: 일반 지출을 이름으로 모음',
+      C.accountExpenses(payState.months, payBank).filter(function (e) { return !e.fixed; })
+        .map(function (e) { return e.id; }).sort(), ['pe1', 'pe2', 'pe3', 'pv1']);
+    eq('통장 지출: 고정지출 실지출도 함께',
+      C.accountExpenses(payState.months, payBank).filter(function (e) { return e.fixed; })
+        .map(function (e) { return [e.id, e.amount, e.date]; }).sort(),
+      [['pf1', 148000, '2026-12-05'], ['pf2', 42000, '2026-12-31']]);
+    eq('통장 지출: 저축 항목은 빼고 셈', C.expenseNet(payState.months, payBank), 80000 + 54000 + 12000 + 60000 + 148000 + 42000);
+    eq('통장 지출: 그 달만 보면 그 달 합계', C.expenseNet({ '2026-12': payM12 }, payBank), 54000 + 12000 + 60000 + 148000 + 42000);
+    eq('통장 지출: 카드·현금·수입·이체는 안 셈',
+      C.accountExpenses(payState.months, payBank).filter(function (e) { return ['pc1', 'pc2', 'pi1', 'pt1', 'pf3'].indexOf(e.id) >= 0; }).length, 0);
+    eq('통장 잔액 = 기초 + 수입 - 이체 - 지출',
+      C.accountBalance(payBank, { months: payState.months }),
+      2000000 + 3000000 - 200000 - (80000 + 54000 + 12000 + 60000 + 148000 + 42000));
+    eq('통장 지출: 수입·고정지출·일반 지출이 함께 계산', C.incomeNet(payState.months, 'acc-living'), 3000000);
+    eq('통장 지출: 월 지출 합계는 그대로(예전과 같음)', C.monthSummary(payM12).totalExpense,
+      (54000 + 12000 + 60000 + 30000 + 5000) + (148000 + 42000 + 100000 + 50000));
+    eq('통장 지출: 카드 계좌는 통장 지출로 세지 않음(중복 차감 없음)',
+      [C.expenseNet(payState.months, payCard), C.accountExpenses(payState.months, payCard).length], [0, 0]);
+    eq('카드 계좌 잔액은 전월 사용분만 뺌',
+      C.accountBalance(payCard, { months: payState.months, cardUsage: 50000 }), 200000 - 50000);
+    eq('통장 지출: 최근 입출금에 지출로 표시',
+      C.accountMoves(payBank, payState.months).filter(function (mv) { return mv.kind === 'expense'; })
+        .map(function (mv) { return [mv.id, mv.amount, mv.dir]; }).sort(),
+      [['pe1', -54000, 'out'], ['pe2', -12000, 'out'], ['pe3', -60000, 'out'], ['pf1', -148000, 'out'], ['pf2', -42000, 'out'], ['pv1', -80000, 'out']]);
+    eq('통장 지출: 입출금 목록은 최근 날짜가 먼저',
+      C.accountMoves(payBank, payState.months).map(function (mv) { return mv.id; }),
+      ['pf2', 'pt1', 'pe3', 'pe2', 'pf1', 'pe1', 'pi1', 'pv1']);
+    eq('통장 지출: 고정지출 표시 유지',
+      C.accountMoves(payBank, payState.months).filter(function (mv) { return mv.kind === 'expense' && mv.fixed; })
+        .map(function (mv) { return mv.id; }).sort(), ['pf1', 'pf2']);
+    var paySeries = C.accountSeries(payBank, { months: payState.months });
+    eq('통장 지출: 잔액 추이 마지막 = 잔액', paySeries[paySeries.length - 1].balance,
+      C.accountBalance(payBank, { months: payState.months }));
+    eq('통장 지출: 통장 합계에 반영', C.accountsTotal([payBank], { months: payState.months }),
+      C.accountBalance(payBank, { months: payState.months }));
+    eq('통장 지출: 이름 문자열만 넘기면 이름으로 맞춘 지출만', C.expenseNet(payState.months, '생활비 통장'),
+      80000 + 54000 + 12000 + 148000 + 42000);
+    eq('통장 지출: 다른 통장은 영향 없음',
+      [C.expenseNet(payState.months, { id: 'acc-travel', name: '여행 통장' }),
+        C.accountBalance({ id: 'acc-travel', name: '여행 통장', opening: 300000, entries: [] }, { months: payState.months })],
+      [0, 300000]);
+    ok('통장 지출: 이름 공백·대소문자 정규화', C.methodMatchesAccount('생활비 통장', payBank) &&
+      C.methodMatchesAccount('생활비통장', payBank) && C.methodMatchesAccount('acc-living', payBank) &&
+      !C.methodMatchesAccount('국민카드', payBank) && !C.methodMatchesAccount('', payBank));
+
+    /* 내역을 고치거나 지우면 통장 잔액도 따라 움직입니다 */
+    var payEdited = C.normalizeState({
+      months: { '2026-12': { ym: '2026-12', txs: payM12.txs.map(function (t) {
+        return t.id === 'pe1' ? Object.assign({}, t, { amount: 64000 }) : t;
+      }), fixedGroups: payM12.fixedGroups } },
+      accounts: payState.accounts
+    });
+    eq('통장 지출 수정: 금액을 바꾸면 잔액이 따라감', C.accountBalance(payEdited.accounts[0], { months: payEdited.months }),
+      2000000 + 3000000 - 200000 - (64000 + 12000 + 60000 + 148000 + 42000));
+    var payMoved = C.normalizeState({
+      months: { '2026-12': { ym: '2026-12', txs: payM12.txs.map(function (t) {
+        return t.id === 'pe1' ? Object.assign({}, t, { method: '국민카드' }) : t;
+      }), fixedGroups: payM12.fixedGroups } },
+      accounts: payState.accounts
+    });
+    eq('통장 지출 수정: 결제수단을 카드로 바꾸면 통장에서 빠짐',
+      C.accountBalance(payMoved.accounts[0], { months: payMoved.months }),
+      2000000 + 3000000 - 200000 - (12000 + 60000 + 148000 + 42000));
+    var payDeleted = C.normalizeState({
+      months: { '2026-12': { ym: '2026-12', txs: payM12.txs.filter(function (t) { return t.id !== 'pe1'; }), fixedGroups: payM12.fixedGroups } },
+      accounts: payState.accounts
+    });
+    eq('통장 지출 삭제: 잔액이 원래대로 돌아감', C.accountBalance(payDeleted.accounts[0], { months: payDeleted.months }),
+      2000000 + 3000000 - 200000 - (12000 + 60000 + 148000 + 42000));
+    var payNoFixed = C.normalizeState({
+      months: { '2026-12': { ym: '2026-12', txs: payM12.txs, fixedGroups: [] } },
+      accounts: payState.accounts
+    });
+    eq('통장 지출: 고정지출을 지우면 잔액에서도 빠짐', C.accountBalance(payNoFixed.accounts[0], { months: payNoFixed.months }),
+      2000000 + 3000000 - 200000 - (54000 + 12000 + 60000));
+    eq('통장 지출: 고정지출로 등록된 지출은 일반 지출에 없어 겹치지 않음',
+      C.accountExpenses(payState.months, payBank).filter(function (e) { return e.amount === 148000; }).length, 1);
+
     /* 동기화 비교에도 입금 통장이 그대로 쓰입니다 */
     if (root.SosoCloud) {
       var cloudA = C.normalizeState({

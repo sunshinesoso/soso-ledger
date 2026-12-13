@@ -286,8 +286,10 @@ def main():
         page.click('#modalRoot [data-action="tx-save"]')
         page.wait_for_timeout(450)
 
-        page.click('[data-action="toggle-fixed"]')   # 기본은 고정지출 행을 접어 두므로 펼쳐서 봅니다
-        page.wait_for_timeout(300)
+        # v1.6.19 — 고정지출 행은 기본으로 함께 보입니다
+        check('기본: 고정지출 숨기기 버튼',
+              '고정지출 숨기기' in page.locator('[data-action="toggle-fixed"]').inner_text(),
+              page.locator('[data-action="toggle-fixed"]').inner_text())
         nf_row = page.locator('#txBody tr', has_text='넷플릭스').first
         nf_cat = nf_row.locator('.chip').first.inner_text().strip()
         check('고정지출 행 카테고리 열 = 실제 카테고리(통신)', nf_cat == '통신', nf_cat)
@@ -431,14 +433,16 @@ def main():
         page.check('#txFixed')
         page.wait_for_timeout(250)
         check('모바일: 고정지출 칸 펼쳐짐', page.locator('#txFixedBody').is_visible())
-        check('모바일: 지출 일자 = 12일', page.locator('#txFixedDay').input_value() == '12',
+        # 기본 지출 일자는 입력한 날짜의 일 - 날짜 칸(오늘)에서 읽어 비교합니다
+        today_day = str(int(page.evaluate("document.getElementById('txDate').value").split('-')[2]))
+        check('모바일: 지출 일자 = 날짜 칸의 일', page.locator('#txFixedDay').input_value() == today_day,
               page.locator('#txFixedDay').input_value())
         shots.append(shot(page, 'soso-tx-fixed-mobile.png'))
         page.click('#modalRoot [data-action="tx-save"]')
         page.wait_for_timeout(500)
         m_items = fixed_items(page)
         sub = [it for it in m_items if it['name'] == '정기 구독']
-        check('모바일: 고정지출에도 등록됨', bool(sub) and sub[0]['actual'] == 12000 and sub[0]['day'] == 12, sub)
+        check('모바일: 고정지출에도 등록됨', bool(sub) and sub[0]['actual'] == 12000 and str(sub[0]['day']) == today_day, sub)
         check('모바일: 일반 내역에는 남지 않음',
               not [t for t in (month(page, '2026-12').get('txs') or []) if t.get('memo') == '정기 구독'],
               month(page, '2026-12').get('txs'))
