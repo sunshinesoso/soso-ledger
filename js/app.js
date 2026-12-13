@@ -158,7 +158,7 @@
   function saveUI() {
     try {
       localStorage.setItem(UI_KEY, JSON.stringify({
-        tab: ui.tab, ym: ui.ym, year: ui.year, fixedView: ui.fixedView,
+        tab: ui.tab, ym: ui.ym, year: ui.year, fixedView: ui.fixedView, fixedSort: ui.fixedSort,
         quickMethod: ui.quick ? ui.quick.method : '',
         quickMethodCustom: ui.quick ? (ui.quick.methodCustom || '') : '',
         quickMethodCustomOn: ui.quick ? !!ui.quick.customOn : false,
@@ -323,6 +323,8 @@
       filter: { q: '', type: 'all', cat: 'all', hideFixed: false },
       /* 고정지출 보기 방식 — 'group'(카테고리별, 저장 값은 예전 그대로) / 'method'(결제 수단별) */
       fixedView: savedUI.fixedView === 'method' ? 'method' : 'group',
+      /* 고정지출 그룹 안 항목 정렬(v1.7.3) — 'name'(가나다순, 처음 열 때) / 'day'(지출일순) / 'input'(입력순) */
+      fixedSort: savedUI.fixedSort == null ? 'name' : C.fixedSortMode(savedUI.fixedSort),
       receipt: null,
       dayDate: null
     };
@@ -796,6 +798,32 @@
       '</div></section>';
   }
 
+  /* 그룹(카테고리·결제 수단) 안 항목을 고른 기준으로 정렬합니다 — 화면에 그릴 때만,
+     저장 데이터의 항목 순서·id 는 그대로 두어 수정·삭제·클라우드 동기화에 영향이 없습니다. */
+  function fixedSortBuckets(buckets) {
+    var mode = ui.fixedSort;
+    if (mode === 'input') return buckets;
+    buckets.forEach(function (b) {
+      b.items = b.items.slice().sort(function (x, y) {
+        return C.fixedSortCompare(x.it, y.it, mode);
+      });
+    });
+    return buckets;
+  }
+
+  /* 정렬 기준 고르기 — 가나다순 / 지출일순 / 입력순 (고른 기준은 브라우저에 기억) */
+  function fixedSortHTML() {
+    var mode = C.fixedSortMode(ui.fixedSort);
+    return '<div class="fixed-sort" role="group" aria-label="고정지출 항목 정렬 기준">' +
+      '<span class="fixed-sort-label">정렬:</span>' +
+      '<div class="seg fixed-sort-switch">' +
+      C.FIXED_SORTS.map(function (k) {
+        return '<button type="button" data-action="fixed-sort" data-value="' + k + '" aria-pressed="' + (mode === k) + '">' +
+          C.FIXED_SORT_LABEL[k] + '</button>';
+      }).join('') +
+      '</div></div>';
+  }
+
   /* 결제 수단별 보기 아래쪽 안내 — 두 보기의 차이를 짧게 적어 둡니다 */
   function fixedMethodGuide() {
     return '<section class="card method-guide">' +
@@ -804,6 +832,7 @@
       '<li><b>카테고리별</b> — 항목의 카테고리(＝지출 그룹)별로 묶어 확인합니다. 카테고리를 바꾸면 그 카테고리 카드로 바로 옮겨 갑니다.</li>' +
       '<li><b>결제 수단별</b> — 등록된 카드·통장, 현금별로 묶어서 카드값/통장값 고정지출의 예상·실지출 합계를 한눈에 확인합니다.</li>' +
       '<li>두 보기 모두에서 예상·실지출 금액을 바로 수정할 수 있고, 항목 수정(✎)에서 카테고리·결제 수단·지출 일자를 바꿀 수 있습니다.</li>' +
+      '<li><b>정렬: 가나다순 · 지출일순 · 입력순</b> — 두 보기 모두에서 그룹 안 항목 순서만 바뀌고, 금액·항목 내용은 그대로입니다. 고른 기준은 다음에 열어도 유지됩니다.</li>' +
       '</ol></section>';
   }
 
@@ -909,8 +938,8 @@
     var m = ensureMonth(ui.ym);
     var ft = C.fixedTotals(m);
     var methodView = ui.fixedView === 'method';
-    var buckets = fixedMethodBuckets(ft.groups);
-    var cats = fixedCategoryBuckets(ft.groups);
+    var buckets = fixedSortBuckets(fixedMethodBuckets(ft.groups));
+    var cats = fixedSortBuckets(fixedCategoryBuckets(ft.groups));
     var note = methodView
       ? ('결제 수단 ' + buckets.length + '개 · 항목 ' + ft.itemCount + '개 · 예상 합계 ' + C.won(ft.expected) + '원')
       : ('카테고리 ' + cats.length + '개 · 항목 ' + ft.itemCount + '개 · 초과 ' + ft.overCount + '개');
@@ -932,6 +961,7 @@
       '<button type="button" data-action="fixed-view" data-value="method" aria-pressed="' + methodView + '">결제 수단별</button>' +
       '</div>' +
       '<span class="fixed-view-note" id="fixedViewNote">' + esc(note) + '</span>' +
+      fixedSortHTML() +
       '</div>' +
       '</section>' +
       (methodView
@@ -3425,7 +3455,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.7.2 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.7.3 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }
@@ -4688,6 +4718,14 @@
         var fv = el.getAttribute('data-value') === 'method' ? 'method' : 'group';
         if (ui.fixedView === fv) break;
         ui.fixedView = fv;
+        render();
+        break;
+      }
+      /* 고정지출 그룹 안 항목 정렬 — 가나다순 / 지출일순 / 입력순 (화면 정렬만) */
+      case 'fixed-sort': {
+        var fs = C.fixedSortMode(el.getAttribute('data-value'));
+        if (ui.fixedSort === fs) break;
+        ui.fixedSort = fs;
         render();
         break;
       }

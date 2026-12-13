@@ -707,6 +707,26 @@ table.tx-table tr:last-child td, table.plain tr:last-child td { border-bottom: 0
 .fixed-view-switch button { padding: 7px 14px; }
 .fixed-view-note { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
 
+/* 고정지출 항목 정렬 (v1.7.3) — 보기 전환 오른쪽에 정렬: 가나다순 · 지출일순 · 입력순 */
+.fixed-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-left: auto;
+  flex: 0 0 auto;
+  max-width: 100%;
+  border: 1px solid var(--primary-soft-2);
+  background: var(--primary-soft);
+  border-radius: 12px;
+  padding: 3px 5px 3px 10px;
+}
+.fixed-sort-label { font-size: 11.5px; font-weight: 700; color: var(--primary-ink); white-space: nowrap; }
+.fixed-sort-switch { background: transparent; padding: 0; gap: 2px; flex: 0 0 auto; }
+.fixed-sort-switch button { padding: 6px 11px; font-size: 12px; color: var(--primary-ink); white-space: nowrap; }
+.fixed-sort-switch button[aria-pressed="true"] { background: var(--primary); color: #fff; box-shadow: none; }
+/* .seg 기본 규칙(뒤에 정의됨)보다 우선하도록 한 단계 더 좁혀 지정합니다 */
+.fixed-sort .fixed-sort-switch button[aria-pressed="true"] { background: var(--primary); color: #fff; box-shadow: none; }
+
 /* 결제 수단별 카드 — 제목·차이 배지와 건수·합계를 두 줄로 */
 .method-card header.method-head {
   flex-direction: column;
@@ -2027,7 +2047,11 @@ body[data-theme="chiikawa"] .lock-key.fn { background: #fff5f7; color: #a9848d; 
 }
 @media (max-width: 620px) {
   .fixed-view-switch button { padding: 7px 10px; font-size: 12px; }
-  .fixed-view-note { font-size: 10.5px; }
+  /* 좁은 화면: 보기 전환 → 정렬(오른쪽) → 건수 안내 순으로 줄을 나눕니다 */
+  .fixed-view-note { order: 3; flex: 1 1 100%; font-size: 10.5px; }
+  .fixed-sort { order: 2; margin-left: auto; padding: 3px 4px 3px 8px; }
+  .fixed-sort-label { font-size: 10.5px; }
+  .fixed-sort-switch button { padding: 6px 8px; font-size: 11px; }
 }
 @media (max-width: 620px) {
   .fixed-day-badge { font-size: 9px; padding: 1px 4px; }

@@ -2167,6 +2167,118 @@
     eq('이름 수정: 클라우드 문서에 바뀐 내역', doc.state.months['2026-12'].txs[0].category, '밥값');
   }
 
+  /* 고정지출 그룹 안 항목 정렬 (v1.7.3) */
+  function runFixedSortTests() {
+    var C = root.SosoCore;
+
+    /* --- 기준 이름·기본값 */
+    eq('정렬: 세 가지 기준', C.FIXED_SORTS, ['name', 'day', 'input']);
+    eq('정렬: 기준 이름', [C.FIXED_SORT_LABEL.name, C.FIXED_SORT_LABEL.day, C.FIXED_SORT_LABEL.input], ['가나다순', '지출일순', '입력순']);
+    eq('정렬: 모르는 값은 입력순', C.fixedSortMode('무엇'), 'input');
+    eq('정렬: 기준 그대로 읽기', [C.fixedSortMode('name'), C.fixedSortMode('day'), C.fixedSortMode('input')], ['name', 'day', 'input']);
+    eq('정렬: 모드 없음도 입력순', C.fixedSortMode(undefined), 'input');
+
+    /* --- 지출일 값: 말일 32, 일자 없음 99 */
+    eq('정렬: 지출일 값', [C.fixedSortDay(1), C.fixedSortDay(31), C.fixedSortDay('last'), C.fixedSortDay(0), C.fixedSortDay(undefined), C.fixedSortDay(40)],
+      [1, 31, 32, 99, 99, 99]);
+
+    /* --- 가나다순 */
+    var items = [
+      { id: 'a', name: '피아노 학원', day: 25 },
+      { id: 'b', name: '교원 (구몬)', day: 10 },
+      { id: 'c', name: '미술 학원', day: 5 },
+      { id: 'd', name: '교원 (빨간펜)', day: 15 }
+    ];
+    eq('정렬 가나다순: 이름 순서', C.fixedSortItems(items, 'name').map(function (x) { return x.id; }), ['b', 'd', 'c', 'a']);
+    eq('정렬 가나다순: 원본은 그대로', items.map(function (x) { return x.id; }), ['a', 'b', 'c', 'd']);
+
+    /* 같은 이름이면 지출일 순 — 일자 없는 항목이 맨 뒤 */
+    var same = [
+      { id: 'x1', name: '교원', day: 20 },
+      { id: 'x2', name: '교원', day: 0 },
+      { id: 'x3', name: '교원', day: 3 },
+      { id: 'x4', name: '교원', day: 'last' }
+    ];
+    eq('정렬 가나다순: 같은 이름은 지출일순', C.fixedSortItems(same, 'name').map(function (x) { return x.id; }), ['x3', 'x1', 'x4', 'x2']);
+
+    /* 한글 정렬 — 숫자·영문·한글 섞임 */
+    var mixed = [
+      { id: 'm1', name: 'B보험', day: 1 },
+      { id: 'm2', name: '가스', day: 1 },
+      { id: 'm3', name: '10월 관리비', day: 1 },
+      { id: 'm4', name: '하나카드', day: 1 }
+    ];
+    eq('정렬 가나다순: 한글·영문·숫자', C.fixedSortItems(mixed, 'name').map(function (x) { return x.name; }),
+      ['10월 관리비', 'B보험', '가스', '하나카드']);
+
+    /* --- 지출일순 */
+    var days = [
+      { id: 'd1', name: '나', day: 0 },
+      { id: 'd2', name: '가', day: 31 },
+      { id: 'd3', name: '다', day: 'last' },
+      { id: 'd4', name: '라', day: 1 },
+      { id: 'd5', name: '마', day: 15 }
+    ];
+    eq('정렬 지출일순: 1일 → 15 → 31 → 말일 → 없음', C.fixedSortItems(days, 'day').map(function (x) { return x.id; }), ['d4', 'd5', 'd2', 'd3', 'd1']);
+
+    /* 같은 날이면 가나다순 */
+    var sameDay = [
+      { id: 's1', name: '다온이 방과후', day: 25 },
+      { id: 's2', name: '가스', day: 25 },
+      { id: 's3', name: '나무', day: 25 }
+    ];
+    eq('정렬 지출일순: 같은 날은 가나다순', C.fixedSortItems(sameDay, 'day').map(function (x) { return x.id; }), ['s2', 's3', 's1']);
+    /* 일자 없는 항목끼리도 가나다순 */
+    eq('정렬 지출일순: 일자 없음끼리 가나다순',
+      C.fixedSortItems([{ id: 'n1', name: '나', day: 0 }, { id: 'n2', name: '가', day: 0 }], 'day').map(function (x) { return x.id; }),
+      ['n2', 'n1']);
+
+    /* --- 입력순 */
+    eq('정렬 입력순: 그대로', C.fixedSortItems(items, 'input').map(function (x) { return x.id; }), ['a', 'b', 'c', 'd']);
+    ok('정렬 입력순: 새 배열', C.fixedSortItems(items, 'input') !== items);
+    eq('정렬 입력순: 원본 유지', items.map(function (x) { return x.id; }), ['a', 'b', 'c', 'd']);
+
+    /* --- 빈 목록·값 없음 */
+    eq('정렬: 빈 목록', C.fixedSortItems([], 'name'), []);
+    eq('정렬: 목록 없음', C.fixedSortItems(null, 'name'), []);
+    var noName = [{ id: 'z1', name: undefined, day: 1 }, { id: 'z2', name: '가', day: 1 }];
+    eq('정렬: 이름이 비어도 오류 없음', C.fixedSortItems(noName, 'name').map(function (x) { return x.id; }), ['z1', 'z2']);
+
+    /* --- id 보존 · 합계는 그대로 */
+    var sorted = C.fixedSortItems(items, 'name');
+    eq('정렬: 항목 수 그대로', sorted.length, items.length);
+    eq('정렬: 모든 id 보존', sorted.map(function (x) { return x.id; }).sort(), ['a', 'b', 'c', 'd']);
+    ok('정렬: 항목 객체 그대로', sorted.every(function (x) { return items.indexOf(x) >= 0; }));
+
+    var month = {
+      ym: '2026-12',
+      fixedGroups: [{ id: 'g1', name: '국민카드', items: items.slice() }]
+    };
+    var totals = C.fixedTotals(month);
+    var ahead = C.fixedSortItems(totals.groups[0].items, 'day');
+    eq('정렬: 합계·개수는 정렬과 무관',
+      [ahead.reduce(function (s, i) { return s + i.expected; }, 0), ahead.length],
+      [C.fixedTotals(month).expected, C.fixedTotals(month).itemCount]);
+
+    /* --- 실제 저장 모양(샘플)에서 두 보기 모두 같은 규칙 */
+    var sample = C.sampleState();
+    var fixed = C.fixedTotals(sample.months['2026-12']);
+    var edu = fixed.groups.reduce(function (a, g) { return a.concat(g.items.filter(function (it) { return it.category === '교육'; })); }, []);
+    var byName = C.fixedSortItems(edu, 'name');
+    ok('정렬: 샘플 교육 항목 가나다순', byName.every(function (it, i) {
+      if (i === 0) return true;
+      var prev = byName[i - 1];
+      var c = String(prev.name).localeCompare(String(it.name), 'ko');
+      return c < 0 || (c === 0 && C.fixedSortDay(prev.day) <= C.fixedSortDay(it.day));
+    }), byName.map(function (x) { return x.name; }));
+    var byDay = C.fixedSortItems(edu, 'day');
+    ok('정렬: 샘플 교육 항목 지출일순', byDay.every(function (it, i) {
+      if (i === 0) return true;
+      return C.fixedSortDay(byDay[i - 1].day) <= C.fixedSortDay(it.day);
+    }), byDay.map(function (x) { return x.name + ':' + x.day; }));
+    eq('정렬: 샘플 입력순은 원래 순서', C.fixedSortItems(edu, 'input').map(function (x) { return x.id; }), edu.map(function (x) { return x.id; }));
+  }
+
   function runAll() {
     try { run(); }
     catch (e) { results.push({ name: '계산 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) }); }
@@ -2189,6 +2301,10 @@
       .then(function () { runCategoryRenameTests(); })
       .catch(function (e) {
         results.push({ name: '카테고리 이름·드래그 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) });
+      })
+      .then(function () { runFixedSortTests(); })
+      .catch(function (e) {
+        results.push({ name: '고정지출 정렬 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) });
       })
       .then(function () { return summaryOf(); });
   }

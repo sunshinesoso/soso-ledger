@@ -346,6 +346,53 @@
     return d ? '매월 ' + d + '일' : '';
   }
 
+  /* ---------------------------------------------------------------- 고정지출 항목 정렬 (v1.7.3) */
+  /* 고정지출 그룹 안 항목을 화면에서만 정렬합니다 — 저장 데이터(항목 순서·id)는 건드리지 않습니다.
+     · name  : 가나다순(localeCompare 'ko') → 같으면 지출일 → 같으면 원래 순서
+     · day   : 지출일순(1~31 → 말일 32 → 일자 없음 99) → 같으면 가나다순 → 원래 순서
+     · input : 입력한 순서 그대로 */
+  var FIXED_SORTS = ['name', 'day', 'input'];
+  var FIXED_SORT_LABEL = { name: '가나다순', day: '지출일순', input: '입력순' };
+
+  function fixedSortMode(v) {
+    return FIXED_SORTS.indexOf(v) >= 0 ? v : 'input';
+  }
+
+  /* 정렬용 지출일 값 — 말일은 32, 일자를 정하지 않았으면 99(맨 뒤) */
+  function fixedSortDay(day) {
+    var d = normalizeFixedDay(day);
+    if (d === 'last') return 32;
+    return d ? d : 99;
+  }
+
+  /* 두 고정지출 항목을 정렬 기준으로 비교합니다(0이면 같은 순서 → 부른 쪽이 원래 순서를 유지). */
+  function fixedSortCompare(a, b, mode) {
+    var m = fixedSortMode(mode);
+    if (m === 'input') return 0;
+    var na = String(a && a.name == null ? '' : a.name);
+    var nb = String(b && b.name == null ? '' : b.name);
+    if (m === 'name') {
+      var byName = na.localeCompare(nb, 'ko');
+      if (byName) return byName;
+      return fixedSortDay(a && a.day) - fixedSortDay(b && b.day);
+    }
+    var dd = fixedSortDay(a && a.day) - fixedSortDay(b && b.day);
+    if (dd) return dd;
+    return na.localeCompare(nb, 'ko');
+  }
+
+  /* 항목 배열을 정렬한 새 배열로 돌려줍니다(원본은 그대로).
+     같은 값이면 원래 자리를 지키도록 index 를 마지막 tie-break 로 씁니다. */
+  function fixedSortItems(items, mode) {
+    var m = fixedSortMode(mode);
+    var list = (items || []).map(function (it, i) { return { it: it, i: i }; });
+    if (m === 'input') return list.map(function (x) { return x.it; });
+    list.sort(function (x, y) {
+      return fixedSortCompare(x.it, y.it, m) || (x.i - y.i);
+    });
+    return list.map(function (x) { return x.it; });
+  }
+
   /* 그 달에 실제로 며칠인지 — 말일이면 그 달 마지막 날(2월 28/29일 등), 정하지 않았으면 0 */
   function fixedDayOfMonth(day, ym) {
     var d = normalizeFixedDay(day);
@@ -2487,6 +2534,9 @@
     previousFixedMonth: previousFixedMonth,
     registerFixedFromTx: registerFixedFromTx,
     normalizeFixedDay: normalizeFixedDay,
+    FIXED_SORTS: FIXED_SORTS, FIXED_SORT_LABEL: FIXED_SORT_LABEL,
+    fixedSortMode: fixedSortMode, fixedSortDay: fixedSortDay,
+    fixedSortCompare: fixedSortCompare, fixedSortItems: fixedSortItems,
     fixedDayLabel: fixedDayLabel,
     fixedDayOfMonth: fixedDayOfMonth,
     emptyCardGroups: emptyCardGroups,
