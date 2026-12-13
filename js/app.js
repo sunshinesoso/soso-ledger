@@ -3312,7 +3312,6 @@
   function openCategoryRenameModal(name, kind) {
     catRenameReturn = kind || 'expense';
     var income = kind === 'income';
-    var list = income ? incomeCategories() : expenseCategories();
     if (name === (income ? C.DEFAULT_INCOME_CATEGORY : C.DEFAULT_EXPENSE_CATEGORY)) {
       catRenameReturn = '';
       toast('기본 카테고리는 이름을 바꿀 수 없어요');
@@ -3329,8 +3328,7 @@
       '<div>• 모든 달의 월별 가계부·고정지출 내역이 자동으로 바뀌어요</div>' +
       '<div>• 이미 있는 다른 카테고리 이름과는 중복할 수 없어요</div>' +
       '<div>• ' + C.CATEGORY_NAME_MAX + '자까지 쓸 수 있고, ‘고정지출·이체·전체’는 쓸 수 없어요</div>' +
-      '</div>' +
-      '<div class="tx-hint tiny" style="margin-top:8px">이 목록의 카테고리가 ' + String(list.length) + '개예요.</div>',
+      '</div>',
       '<button type="button" class="btn" data-action="cat-rename-cancel">취소</button>' +
       '<button type="button" class="btn primary" data-action="cat-rename-save" data-kind="' + (income ? 'income' : 'expense') +
       '" data-cat="' + esc(name) + '">이름 변경</button>', 'narrow'));
