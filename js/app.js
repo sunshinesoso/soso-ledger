@@ -168,6 +168,7 @@
   }
 
   function ensureMonth(ym) {
+    var fresh = false;
     if (!state.months[ym]) {
       var prev = state.months[C.addMonths(ym, -1)];
       var salary = prev ? prev.salary : (C.num(state.settings.defaultSalary) || 0);
@@ -178,8 +179,13 @@
       var carry = C.previousFixedMonth(state.months, ym);
       if (carry) month = C.copyFixedStructure(carry, month, 'replace');
       state.months[ym] = month;
-      persist(null, { auto: true });   /* 사용자가 고친 게 아니라 화면을 그리려고 만든 빈 달 */
+      fresh = true;
     }
+    /* 매달 반복 이체(v1.7.1) — 그 달이 처음 열릴 때, 또는 반복 규칙이 생겼을 때
+       그 달의 ‘이체 예정(☐)’ 줄을 자동으로 만들어 둡니다.
+       예정은 통장 잔액에 반영하지 않고, 체크해야 실제 이체 내역이 생깁니다. */
+    var added = C.ensureTransferPlans(state.months[ym], state.recurringTransfers || [], ym);
+    if (fresh || added) persist(null, { auto: true });   /* 사용자가 고친 게 아니라 화면을 그리려고 만든 빈 달·예정 줄 */
     return state.months[ym];
   }
 
@@ -1057,6 +1063,280 @@
       '" data-dir="1" aria-label="' + esc(acc.name) + ' 뒤로" title="뒤로">▶</button>';
   }
 
+  /* ---------------------------------------------------------------- 매달 반복 이체 (v1.7.1) */
+  function ruleById(id) {
+    var hit = null;
+    (state.recurringTransfers || []).forEach(function (r) { if (!hit && r && r.id === id) hit = r; });
+    return hit;
+  }
+
+  function planBankName(id) { return accountName(id) || '삭제된 통장'; }
+
+  /* 이번 달 예정 이체 한 줄 — ☐ 예정 · ☑ 완료 · 건너뜀 */
+  function planRowHTML(p) {
+    var rule = ruleById(p.ruleId);
+    var dayLabel = (rule && rule.day === 'last') ? '매월 말일' : C.recurringDayLabel(p.date);
+    var title = (dayLabel || '반복 이체') + (p.memo ? ' · ' + p.memo : '');
+    var fromName = planBankName(p.from);
+    var toName = planBankName(p.to);
+    var badge = '<span class="rt-badge ' + p.status + '">' + esc(C.transferPlanLabel(p.status)) + '</span>';
+    var check = p.status === 'done'
+      ? '<button type="button" class="rt-check on" data-action="rt-toggle" data-id="' + esc(p.id) + '" aria-pressed="true" aria-label="이체 완료 풀기">✓</button>'
+      : (p.status === 'skipped'
+        ? '<button type="button" class="rt-check skip" data-action="rt-restore" data-id="' + esc(p.id) + '" aria-pressed="false" aria-label="건너뜀 되돌리기">↩</button>'
+        : '<button type="button" class="rt-check" data-action="rt-toggle" data-id="' + esc(p.id) + '" aria-pressed="false" aria-label="이체 완료로 체크">☐</button>');
+    var note = p.status === 'done'
+      ? ' <span class="tiny muted">(' + esc(fromName) + ' - / ' + esc(toName) + ' + 반영)</span>'
+      : (p.status === 'skipped'
+        ? ' <span class="tiny muted">(이번 달은 보내지 않음 · 잔액 그대로)</span>'
+        : ' <span class="tiny muted">(미반영)</span>');
+    var actions = p.status === 'skipped'
+      ? '<button type="button" class="btn ghost xs" data-action="rt-restore" data-id="' + esc(p.id) + '">되돌리기</button>'
+      : '<button type="button" class="btn ghost xs" data-action="rt-edit" data-id="' + esc(p.id) + '">수정</button>' +
+        (p.status === 'pending'
+          ? '<button type="button" class="btn ghost xs" data-action="rt-skip" data-id="' + esc(p.id) + '">건너뜀</button>'
+          : '');
+    return '<div class="rt-item ' + p.status + '">' +
+      check +
+      '<div class="rt-main">' +
+      '<div class="rt-title"><span class="rt-name">' + esc(title) + '</span>' + badge + '</div>' +
+      '<div class="rt-sub">' + esc(fromName) + ' → ' + esc(toName) +
+      (p.edited ? ' <span class="rt-edited">(이번 달만 변경)</span>' : '') + '</div>' +
+      '<div class="rt-money">' + C.won(p.amount) + '원' + note + '</div>' +
+      '</div>' +
+      '<div class="rt-actions">' + actions + '</div>' +
+      '</div>';
+  }
+
+  /* 통장 탭 맨 위의 ‘이번 달 반복 이체 체크’ */
+  function recurringCheckHTML(ym) {
+    var plans = C.transferPlansOf(state.months[ym], ym);
+    if (!plans.length) return '';
+    var pending = plans.filter(function (p) { return p.status === 'pending'; }).length;
+    var done = plans.filter(function (p) { return p.status === 'done'; }).length;
+    var skipped = plans.filter(function (p) { return p.status === 'skipped'; }).length;
+    var count = '이체 예정 ' + pending + '건 · 완료 ' + done + '건' + (skipped ? ' · 건너뜀 ' + skipped + '건' : '');
+    return '<section class="card rt-card">' +
+      '<div class="card-head"><h2>이번 달 반복 이체 체크</h2>' +
+      '<span class="hint">체크 전에 ‘수정’을 누르면 이번 달만 통장을 바꿀 수 있어요</span></div>' +
+      '<div class="tiny muted rt-count">' + esc(count) + ' · ☑ 체크한 이체만 통장 잔액에 반영돼요</div>' +
+      '<div class="rt-list">' + plans.map(planRowHTML).join('') + '</div>' +
+      '<div class="rt-notes">' +
+      '<div>· 기본 반복 규칙은 그대로 유지되고, 이번 달만 다른 통장·금액으로 보낼 수 있어요</div>' +
+      '<div>· 이번 달만 안 보낸 건 ‘건너뜀’으로 정리하면 잔액은 그대로예요</div>' +
+      '</div></section>';
+  }
+
+  /* 통장 탭 맨 아래의 ‘등록된 매달 반복 이체’ — 해제하면 다음 달부터 나오지 않습니다. */
+  function recurringRulesHTML() {
+    var rules = (state.recurringTransfers || []).slice();
+    if (!rules.length) return '';
+    rules.sort(function (x, y) {
+      return (String(x.startYm) + String(x.id)).localeCompare(String(y.startYm) + String(y.id));
+    });
+    var rows = rules.map(function (r) {
+      return '<div class="rt-rule-row">' +
+        '<div class="rt-rule-main"><b>' + esc(r.memo || '반복 이체') + '</b>' +
+        ' <span class="tiny muted">' + esc(planBankName(r.from)) + ' → ' + esc(planBankName(r.to)) +
+        ' · ' + esc(C.fixedDayLabel(r.day) || '매월') + ' · ' + C.won(r.amount) + '원</span></div>' +
+        '<button type="button" class="btn ghost xs" data-action="rt-rule-off" data-id="' + esc(r.id) + '">해제</button>' +
+        '</div>';
+    }).join('');
+    return '<section class="card rt-rules-card">' +
+      '<div class="card-head"><h2>등록된 매달 반복 이체</h2>' +
+      '<span class="hint">해제하면 다음 달 예정에서 빠지고, 이미 완료한 이체는 그대로 남아요</span></div>' +
+      rows + '</section>';
+  }
+
+  /* ---------------------------------------------------------------- 반복 이체 체크 동작 */
+  function findPlan(ym, planId) {
+    var m = ensureMonth(ym);
+    var hit = null;
+    (m.transferPlans || []).forEach(function (p) { if (!hit && p && p.id === planId) hit = p; });
+    return { month: m, plan: hit };
+  }
+
+  function findTxById(id) {
+    var hit = null;
+    Object.keys(state.months).forEach(function (k) {
+      ((state.months[k] || {}).txs || []).forEach(function (t) { if (!hit && t && t.id === id) hit = t; });
+    });
+    return hit;
+  }
+
+  /* ☐ → ☑ : 그 달에 실제 이체 내역을 만들어 두 통장 잔액에 반영합니다. */
+  function markPlanDone(month, plan) {
+    if (!plan || plan.status === 'done') return null;
+    if (!plan.from || !plan.to || plan.from === plan.to) {
+      toast('보내는·받는 통장을 먼저 정해 주세요');
+      return null;
+    }
+    return C.completeTransferPlan(month, plan);
+  }
+
+  /* ☑ → ☐ : 만들어 둔 이체 내역을 지워 잔액을 되돌립니다. */
+  function markPlanPending(plan) {
+    if (!plan) return false;
+    return C.reopenTransferPlan(state.months, plan);
+  }
+
+  function toggleTransferPlan(planId) {
+    var hit = findPlan(ui.ym, planId);
+    var plan = hit.plan;
+    if (!plan) return;
+    if (plan.status === 'done') {
+      markPlanPending(plan);
+      persist(); render();
+      toast('이체 완료를 풀었어요 — 두 통장 잔액도 원래대로 돌려놨어요', 3200);
+      return;
+    }
+    var tx = markPlanDone(hit.month, plan);
+    if (!tx) return;
+    persist(); render();
+    toast(planBankName(plan.from) + ' → ' + planBankName(plan.to) + ' ' + C.won(plan.amount) +
+      '원을 이체 완료로 반영했어요', 3200);
+  }
+
+  function skipTransferPlan(planId) {
+    var hit = findPlan(ui.ym, planId);
+    var plan = hit.plan;
+    if (!plan || plan.status === 'skipped') return;
+    if (plan.status === 'done') markPlanPending(plan);
+    plan.status = 'skipped';
+    plan.txId = '';
+    persist(); render();
+    toast('이번 달은 건너뜀으로 정리했어요 — 통장 잔액은 그대로예요', 3000);
+  }
+
+  function restoreTransferPlan(planId) {
+    var hit = findPlan(ui.ym, planId);
+    var plan = hit.plan;
+    if (!plan) return;
+    plan.status = 'pending';
+    plan.txId = '';
+    persist(); render();
+    toast('이번 달 예정 이체로 되돌렸어요');
+  }
+
+  /* 이번 달 예정 이체 수정 — 보내는·받는 통장, 날짜, 금액, 메모.
+     ‘이번 달만 수정’이 체크돼 있으면(기본) 이번 달 줄만 바뀌고 반복 규칙은 그대로입니다. */
+  function openPlanEditModal(planId) {
+    var ym = ui.ym;
+    var hit = findPlan(ym, planId);
+    var plan = hit.plan;
+    if (!plan) return;
+    var banks = accountList().filter(function (a) { return C.normalizeAccountKind(a.kind) !== 'card'; });
+    function bankOpts(sel) {
+      return banks.map(function (a) {
+        return '<option value="' + esc(a.id) + '"' + (a.id === sel ? ' selected' : '') + '>' + esc(accountOptionLabel(a)) + '</option>';
+      }).join('');
+    }
+    var lastDay = C.daysInMonth(ym);
+    var body =
+      '<div class="form-grid">' +
+      '<div class="field"><label for="rtpFrom">보내는 통장 (이번 달만 변경 가능)</label>' +
+      (banks.length ? '<select id="rtpFrom">' + bankOpts(plan.from) + '</select>'
+        : '<div class="tx-hint warn">통장이 없어요. 통장 탭에서 먼저 추가해 주세요.</div>') + '</div>' +
+      '<div class="field"><label for="rtpTo">받는 통장</label>' +
+      (banks.length ? '<select id="rtpTo">' + bankOpts(plan.to) + '</select>'
+        : '<div class="tx-hint warn">통장이 없어요.</div>') + '</div>' +
+      '<div class="field"><label for="rtpDate">날짜</label>' +
+      '<input id="rtpDate" type="date" value="' + esc(plan.date) + '" min="' + esc(ym + '-01') + '" max="' + esc(ym + '-' + C.pad2(lastDay)) + '"></div>' +
+      '<div class="field"><label for="rtpAmount">금액</label>' +
+      '<input id="rtpAmount" type="text" inputmode="numeric" value="' + esc(C.won(plan.amount)) + '"></div>' +
+      '<div class="field full"><label for="rtpMemo">메모</label>' +
+      '<input id="rtpMemo" type="text" value="' + esc(plan.memo) + '" placeholder="예: 연간 구독 적립"></div>' +
+      '</div>' +
+      '<label class="rt-only-toggle" for="rtpOnlyThis"><input type="checkbox" id="rtpOnlyThis" checked>' +
+      '<span>이번 달만 수정 (다음 달은 기존 통장·금액 유지)</span></label>' +
+      '<div class="tx-hint">체크를 풀면 매달 반복 규칙까지 함께 바뀌어 다음 달 예정에도 적용돼요.</div>';
+    var footer = '<button type="button" class="btn" data-action="close-modal">취소</button>' +
+      '<button type="button" class="btn" data-action="rt-save" data-mode="save" data-id="' + esc(plan.id) + '">저장만 하기</button>' +
+      '<button type="button" class="btn primary" data-action="rt-save" data-mode="done" data-id="' + esc(plan.id) + '">저장 + 바로 완료</button>';
+    openModal(modalShell('이번 달 예정 이체 수정', body, footer, 'narrow'));
+  }
+
+  /* 반복 규칙이 바뀌면 아직 체크하지 않은 뒤 달 예정 줄도 같은 값으로 맞춥니다. */
+  function applyRuleToPending(ruleId) {
+    var rule = ruleById(ruleId);
+    if (!rule) return;
+    Object.keys(state.months).forEach(function (k) {
+      var m = state.months[k];
+      if (!m || !Array.isArray(m.transferPlans)) return;
+      if (k < rule.startYm) return;
+      m.transferPlans.forEach(function (p) {
+        if (!p || p.ruleId !== rule.id || p.status !== 'pending' || p.edited) return;
+        p.from = rule.from; p.to = rule.to; p.amount = rule.amount; p.memo = rule.memo;
+        p.date = C.recurringTransferDate(rule, k);
+      });
+    });
+  }
+
+  function savePlanEdit(planId, mode) {
+    var ym = ui.ym;
+    var hit = findPlan(ym, planId);
+    var plan = hit.plan;
+    if (!plan) return;
+    var fromEl = document.getElementById('rtpFrom');
+    var toEl = document.getElementById('rtpTo');
+    var from = fromEl ? fromEl.value : plan.from;
+    var to = toEl ? toEl.value : plan.to;
+    if (!from || !to) { toast('보내는·받는 통장을 골라 주세요'); return; }
+    if (from === to) { toast('보내는 통장과 받는 통장이 같아요. 다른 통장을 골라 주세요'); return; }
+    var amountEl = document.getElementById('rtpAmount');
+    var amount = C.num(amountEl ? amountEl.value : plan.amount);
+    if (amount <= 0) { toast('금액을 입력해 주세요'); return; }
+    var memoEl = document.getElementById('rtpMemo');
+    var dateEl = document.getElementById('rtpDate');
+    var date = (dateEl && dateEl.value) || plan.date;
+    /* 날짜는 이번 달 안으로 — 다른 달을 골랐으면 이번 달의 같은 일로 맞춥니다 */
+    var day = Math.min(Math.max(Number(String(date).slice(8, 10)) || 1, 1), C.daysInMonth(ym));
+    plan.date = ym + '-' + C.pad2(day);
+    plan.from = from;
+    plan.to = to;
+    plan.amount = amount;
+    plan.memo = memoEl ? memoEl.value.trim() : plan.memo;
+    plan.edited = true;
+    /* 체크를 풀었으면 다음 달부터도 같은 통장·금액·날짜로 */
+    var onlyThis = document.getElementById('rtpOnlyThis');
+    var rule = ruleById(plan.ruleId);
+    var ruleChanged = !!(rule && onlyThis && !onlyThis.checked);
+    if (ruleChanged) {
+      rule.from = from;
+      rule.to = to;
+      rule.amount = amount;
+      rule.memo = plan.memo;
+      if (rule.day !== 'last') rule.day = day;
+      applyRuleToPending(rule.id);
+    }
+    /* 이미 완료한 줄을 고쳤으면 그 이체 내역도 같은 값으로 */
+    if (plan.txId) {
+      var tx = findTxById(plan.txId);
+      if (tx) { tx.date = plan.date; tx.from = from; tx.to = to; tx.amount = amount; tx.memo = plan.memo; }
+    }
+    if (mode === 'done' && plan.status !== 'done') markPlanDone(hit.month, plan);
+    persist();
+    closeModal();
+    render();
+    toast(mode === 'done'
+      ? '이번 달 예정 이체를 고치고 바로 완료로 반영했어요'
+      : (ruleChanged ? '이번 달과 매달 반복 규칙을 함께 고쳤어요' : '이번 달 예정 이체만 고쳤어요 — 다음 달은 그대로예요'), 3200);
+  }
+
+  /* 반복 규칙 해제 — 다음 달 예정에서 빼고, 이미 완료한 이체는 그대로 둡니다. */
+  function removeRuleFlow(ruleId) {
+    var rule = ruleById(ruleId);
+    if (!rule) return;
+    var msg = '매달 반복 이체 ‘' + (rule.memo || '반복 이체') + '’를 해제할까요?\n' +
+      '다음 달 예정에서 빠지고, 이미 완료한 이체는 그대로 남습니다.';
+    if (!window.confirm(msg)) return;
+    state.recurringTransfers = (state.recurringTransfers || []).filter(function (r) { return r.id !== ruleId; });
+    C.removeRecurringRule(state.months, ruleId, ui.ym);
+    persist();
+    render();
+    toast('매달 반복 이체를 해제했어요');
+  }
+
   function bankAccountHTML(acc) {
     var ym = ui.ym;
     var bal = accBalance(acc, ym);
@@ -1069,7 +1349,7 @@
     });
     /* 직접 기록한 입출금·이체·수입 입금·결제 지출·카드 선결제를 날짜순으로 함께 보여 줍니다 */
     var moves = C.accountMoves(acc, state.months, state.accounts);
-    var moveHTML = moves.length ? moves.map(function (mv) {
+    var rows = moves.map(function (mv) {
       var del = mv.kind === 'entry'
         ? '<button type="button" class="gi-del" data-action="del-entry" data-id="' + esc(acc.id) + '" data-eid="' + esc(mv.id) + '" aria-label="기록 삭제">×</button>'
         : (mv.kind === 'transfer'
@@ -1092,12 +1372,39 @@
           : (mv.kind === 'prepay' ? ('선결제 · ' + (mv.cardName || '카드'))
             : (mv.kind === 'income' ? (mv.category || '수입')
               : (mv.kind === 'expense' ? (mv.category || '지출') : '–'))));
-      return '<div class="acc-entry' + (mv.kind === 'transfer' ? ' acc-transfer' : (mv.kind === 'income' ? ' acc-income' : (mv.kind === 'expense' || mv.kind === 'prepay' ? ' acc-expense' : ''))) + '">' +
+      var html = '<div class="acc-entry' + (mv.kind === 'transfer' ? ' acc-transfer' : (mv.kind === 'income' ? ' acc-income' : (mv.kind === 'expense' || mv.kind === 'prepay' ? ' acc-expense' : ''))) + '">' +
         '<span class="muted tiny">' + esc(mv.date ? mv.date.slice(5) : '–') + '</span>' +
         '<span>' + badge + esc(label) + (mv.fixed ? ' <span class="gi-src">고정지출</span>' : '') + '</span>' +
         '<span class="num ' + (mv.amount >= 0 ? 'pos' : 'neg') + '">' + (mv.amount >= 0 ? '+' : '') + C.won(mv.amount) + '</span>' +
         del + '</div>';
-    }).join('') : '<div class="empty-note tiny">입출금 기록이 없습니다.</div>';
+      return { date: String(mv.date || ''), plan: false, html: html };
+    });
+    /* 이번 달 반복 이체 중 아직 체크하지 않은 ‘예정’ — 잔액에는 넣지 않고 [예정]으로만 보여 줍니다.
+       체크(☑)하면 실제 이체 내역이 생겨 위 목록에 ⇄ 이체로 들어옵니다. */
+    C.transferPlansOf(monthOf(ym), ym).forEach(function (p) {
+      if (p.status !== 'pending') return;
+      if (p.from !== acc.id && p.to !== acc.id) return;
+      var out = p.from === acc.id;
+      var other = accountName(out ? p.to : p.from) || '삭제된 통장';
+      rows.push({
+        date: p.date, plan: true,
+        html: '<div class="acc-entry acc-plan">' +
+          '<span class="muted tiny">' + esc(p.date.slice(5)) + '</span>' +
+          '<span><span class="badge-plan">예정</span> ' + esc(p.memo || ('반복 이체 · ' + other)) +
+          ' <span class="gi-src">잔액 미반영</span></span>' +
+          '<span class="num muted">' + (out ? '-' : '+') + C.won(p.amount) + '</span>' +
+          '</div>'
+      });
+    });
+    rows.sort(function (x, y) {
+      var d = String(y.date).localeCompare(String(x.date));
+      if (d !== 0) return d;
+      if (x.plan === y.plan) return 0;
+      return x.plan ? -1 : 1;
+    });
+    var moveHTML = rows.length
+      ? rows.map(function (r) { return r.html; }).join('')
+      : '<div class="empty-note tiny">입출금 기록이 없습니다.</div>';
 
     /* 이 통장에서 빠져나갈 카드값 — 연결한 카드의 최종 출금 예정액 */
     var linked = accountList().filter(function (c) {
@@ -1150,6 +1457,7 @@
   function viewBank() {
     var ym = ui.ym;
     var p = C.parseYM(ym);
+    ensureMonth(ym);   /* 이번 달 반복 이체 예정 줄을 여기서 만들어 둡니다 */
     var list = accountList();
     var banks = list.filter(function (a) { return a.kind !== 'card'; });
     var cards = list.filter(function (a) { return a.kind === 'card'; });
@@ -1175,7 +1483,9 @@
       '</div>' +
       '<div class="tiny muted bill-note">※ 카드를 이 통장에 연결하면 카드마다 <b>출금 예정 (MM.DD) → 출금 후 예상 잔액</b>을 보여 줘요. 연결은 카드 탭 → 수정에서 고르고, 카드값을 미리 넣으려면 카드 탭의 <b>＋ 선결제</b>를 쓰세요. 일반 이체는 통장끼리만 돼요.</div>' +
       '</section>' +
-      '<section class="acc-grid">' + (bankHTML || '<div class="card empty-note">통장을 추가해 보세요. 이체로 잔액을 옮기려면 통장이 2개 이상 있어야 해요.</div>') + '</section>';
+      recurringCheckHTML(ym) +
+      '<section class="acc-grid">' + (bankHTML || '<div class="card empty-note">통장을 추가해 보세요. 이체로 잔액을 옮기려면 통장이 2개 이상 있어야 해요.</div>') + '</section>' +
+      recurringRulesHTML();
   }
 
   /* ================================================================ 카드 */
@@ -1763,6 +2073,8 @@
 
   /* 사용자가 직접 고친 칸은 메모·날짜를 따라가지 않습니다 */
   var txFixedTouched = { name: false, day: false };
+  /* 매달 반복 이체의 ‘매달 이체 일자’를 사용자가 직접 골랐는지 */
+  var txRecTouched = false;
 
   /* 내역 입력의 ‘매달 나가는 고정지출에도 등록’ 블록 (지출일 때만 보임)
      v1.6.14 — 위에서 고른 카테고리가 그대로 고정지출의 카테고리(＝그룹)가 되므로,
@@ -1790,10 +2102,14 @@
 
   /* 날짜를 바꾸면 ‘매달 지출 일자’도 그 날짜의 일로 맞춥니다(사용자가 직접 고른 뒤에는 그대로) */
   function onTxDateChange(el) {
+    var d = C.normalizeFixedDay(String(el.value || '').slice(8, 10));
+    if (!txRecTouched) {
+      var recSel = document.getElementById('txRecDay');
+      if (recSel && d) recSel.value = String(d);
+    }
     if (txFixedTouched.day) return;
     var sel = document.getElementById('txFixedDay');
     if (!sel) return;
-    var d = C.normalizeFixedDay(String(el.value || '').slice(8, 10));
     if (d) sel.value = String(d);
   }
 
@@ -1815,6 +2131,7 @@
     var d = o.draft || null;   /* 계좌를 그 자리에서 추가하고 다시 열 때 입력값을 이어받습니다 */
     var curMonth = ensureMonth(ui.ym);
     txFixedTouched = { name: false, day: false };
+    txRecTouched = false;
     var tx = o.tx;
     var isEdit = !!tx;
     var type = tx ? tx.type : (d ? d.type : (o.type || 'expense'));
@@ -1861,6 +2178,26 @@
       '<div class="field"><label for="txTo">받는 곳 (to)</label>' +
       '<select id="txTo">' + accOptions(toId) + '</select></div>' +
       '</div>';
+
+    /* 매달 반복 이체 (v1.7.1) — 새 이체를 저장할 때만 보입니다.
+       체크하면 그 달은 ‘이체 완료’로 기록되고, 다음 달부터 같은 날 ‘이체 예정(☐)’이 자동으로 생깁니다. */
+    var recDaySel = C.normalizeFixedDay(String(date || '').slice(8, 10));
+    var recDayOpts = '';
+    for (var rd = 1; rd <= 31; rd++) {
+      recDayOpts += '<option value="' + rd + '"' + (recDaySel === rd ? ' selected' : '') + '>매월 ' + rd + '일</option>';
+    }
+    recDayOpts += '<option value="last"' + (recDaySel === 'last' ? ' selected' : '') + '>매월 말일</option>';
+    var recurringField = isEdit ? '' :
+      '<div class="field full tx-rec-block" id="txRecBlock"' + (isTransfer ? '' : ' hidden') + '>' +
+      '<label class="tx-rec-toggle" for="txRec"><input type="checkbox" id="txRec" data-action="tx-rec-toggle">' +
+      '<span>매달 반복 이체에도 등록</span></label>' +
+      '<div class="tx-rec-body" id="txRecBody" hidden>' +
+      '<div class="form-grid">' +
+      '<div class="field"><label for="txRecDay">매달 이체 일자</label>' +
+      '<select id="txRecDay" data-action="tx-rec-day">' + recDayOpts + '</select></div>' +
+      '</div>' +
+      '<div class="tx-hint">저장하면 이번 달은 <b>이체 완료</b>로 기록되고, 다음 달이 열릴 때 같은 날 <b>이체 예정(☐)</b>으로 자동으로 생겨요. 체크하기 전에는 통장 잔액에 반영되지 않아요.</div>' +
+      '</div></div>';
 
     /* 수입의 입금 통장 — 통장(bank)만 고를 수 있습니다(카드는 입금처가 아니에요).
        고르고 저장하면 그 통장 잔액에 + 금액이 자동으로 반영됩니다. */
@@ -1937,6 +2274,7 @@
       '<div class="field"><label for="txDate">날짜</label><input id="txDate" type="date" value="' + esc(date) + '"></div>' +
       '<div class="field"><label for="txAmount">금액</label><input id="txAmount" type="text" inputmode="numeric" value="' + esc(amountVal) + '" placeholder="0"></div>' +
       transferField +
+      recurringField +
       '<div class="field" id="txCatField"' + (isTransfer ? ' hidden' : '') + '><label for="txCat">카테고리</label><select id="txCat">' +
       cats.map(function (c) {
         return '<option value="' + esc(c) + '"' + (catVal === c ? ' selected' : '') + '>' + esc(c) + '</option>';
@@ -2080,13 +2418,41 @@
         date: date, type: 'transfer', category: C.TRANSFER_CATEGORY, memo: memo,
         amount: amount, method: '', from: from, to: to, source: 'manual'
       };
-      if (id) updateTx(id, tPatch);
-      else m.txs.push(Object.assign({ id: C.uid('tx') }, tPatch));
+      /* ☑ 매달 반복 이체에도 등록 (v1.7.1) — 규칙을 만들고, 방금 저장한 이체를 이번 달 ‘이체 완료’로 묶습니다. */
+      var recEl = document.getElementById('txRec');
+      var makeRecurring = !id && !!(recEl && recEl.checked);
+      if (id) {
+        updateTx(id, tPatch);
+      } else {
+        var newTx = Object.assign({ id: C.uid('tx') }, tPatch);
+        m.txs.push(newTx);
+        if (makeRecurring) {
+          var dayEl = document.getElementById('txRecDay');
+          var rule = {
+            id: C.uid('rec'),
+            from: from, to: to, amount: amount, memo: memo,
+            day: C.normalizeFixedDay(dayEl ? dayEl.value : ''),
+            startYm: date.slice(0, 7), active: true, createdAt: Date.now()
+          };
+          state.recurringTransfers.push(rule);
+          /* 이번 달 줄을 만들고, 이미 열려 있는 뒤 달에도 예정 줄을 채웁니다 */
+          C.ensureTransferPlans(m, state.recurringTransfers, rule.startYm);
+          C.backfillTransferPlans(state.months, state.recurringTransfers, rule.startYm);
+          var plan = (m.transferPlans || []).filter(function (p) { return p.ruleId === rule.id; })[0];
+          if (plan) {
+            plan.from = from; plan.to = to; plan.date = date; plan.amount = amount; plan.memo = memo;
+            plan.status = 'done';
+            plan.txId = newTx.id;
+          }
+        }
+      }
       ui.ym = date.slice(0, 7);
       setMonth(ensureMonth(ui.ym));
       closeModal();
       render();
-      toast(id ? '이체 내역을 수정했습니다' : '이체를 저장했어요 — 두 계좌 잔액에 반영했습니다', 3000);
+      toast((id ? '이체 내역을 수정했습니다'
+        : '이체를 저장했어요 — 두 계좌 잔액에 반영했습니다' +
+          (makeRecurring ? ' · 매달 반복으로도 등록했어요' : '')), 3200);
       return;
     }
 
@@ -2969,7 +3335,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.7.0 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 1.7.1 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }
@@ -4160,6 +4526,14 @@
         break;
       }
       case 'tx-save': saveTx(el.getAttribute('data-id')); break;
+
+      /* 매달 반복 이체 (v1.7.1) — 이번 달 체크·수정·건너뜀과 규칙 해제 */
+      case 'rt-toggle': toggleTransferPlan(el.getAttribute('data-id')); break;
+      case 'rt-skip': skipTransferPlan(el.getAttribute('data-id')); break;
+      case 'rt-restore': restoreTransferPlan(el.getAttribute('data-id')); break;
+      case 'rt-edit': openPlanEditModal(el.getAttribute('data-id')); break;
+      case 'rt-save': savePlanEdit(el.getAttribute('data-id'), el.getAttribute('data-mode')); break;
+      case 'rt-rule-off': removeRuleFlow(el.getAttribute('data-id')); break;
       case 'tx-delete': {
         var idDel = el.getAttribute('data-id');
         if (!idDel) break;
@@ -4185,6 +4559,9 @@
         if (trBlock) trBlock.hidden = !isTransfer;
         var trHint = document.getElementById('txTransferHint');
         if (trHint) trHint.hidden = !isTransfer;
+        /* 매달 반복 이체 등록은 이체에만 */
+        var recF = document.getElementById('txRecBlock');
+        if (recF) recF.hidden = !isTransfer;
         var catF = document.getElementById('txCatField');
         if (catF) catF.hidden = isTransfer;
         var methodF = document.getElementById('txMethodField');
@@ -4619,6 +4996,16 @@
       }
       case 'tx-fixed-day': txFixedTouched.day = true; break;
       case 'tx-fixed-name': txFixedTouched.name = true; break;
+
+      /* 매달 반복 이체 등록 — 체크했을 때만 ‘매달 이체 일자’를 보여 줍니다 */
+      case 'tx-rec-toggle': {
+        var rbody = document.getElementById('txRecBody');
+        if (rbody) rbody.hidden = !el.checked;
+        var rtgl = el.closest ? el.closest('.tx-rec-toggle') : null;
+        if (rtgl) rtgl.classList.toggle('on', !!el.checked);
+        break;
+      }
+      case 'tx-rec-day': txRecTouched = true; break;
 
       case 'fixed-expected':
       case 'fixed-actual': {

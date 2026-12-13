@@ -2156,3 +2156,99 @@ body[data-theme="chiikawa"] .lock-key.fn { background: #fff5f7; color: #a9848d; 
 
 /* 빈 안내 카드·글은 계좌 그리드 전체 폭으로 */
 .acc-grid > .empty-note { grid-column: 1 / -1; }
+
+/* ------------------------------------------------------------------ v1.7.1 매달 반복 이체
+   통장 탭의 ‘이번 달 반복 이체 체크’ · ‘등록된 매달 반복 이체’ · 내역 입력의 ‘매달 반복 이체에도 등록’. */
+.rt-card .rt-count { margin: -2px 0 8px; }
+.rt-list { display: flex; flex-direction: column; gap: 8px; }
+.rt-item {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: start;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--surface-2);
+}
+.rt-item.pending { border-color: #e9d9a8; background: #fdf8ea; }
+.rt-item.done { border-color: #b8e3d3; background: #eef9f4; }
+.rt-item.skipped { opacity: .72; border-style: dashed; }
+.rt-check {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1.6px solid #c9d3d0;
+  background: var(--surface);
+  color: transparent;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.rt-check.on { background: var(--primary); border-color: var(--primary); color: #fff; }
+.rt-check.skip { color: var(--muted); border-style: dashed; background: transparent; }
+.rt-main { min-width: 0; }
+.rt-title { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13.5px; font-weight: 800; color: var(--text-strong); }
+.rt-title .rt-name { min-width: 0; }
+.rt-sub { font-size: 12px; color: var(--muted); margin-top: 3px; }
+.rt-money { font-size: 12.5px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.rt-edited { color: #b07d18; font-weight: 700; }
+.rt-badge {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 8px;
+  white-space: nowrap;
+}
+.rt-badge.pending { background: #fbeecb; color: #8a6a12; }
+.rt-badge.done { background: #dcf2e8; color: var(--primary-ink); }
+.rt-badge.skipped { background: var(--surface-3); color: var(--muted); }
+.rt-actions { display: flex; gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
+.rt-notes { margin-top: 9px; font-size: 11.5px; color: var(--muted); line-height: 1.6; }
+.rt-rules-card { margin-top: 12px; }
+.rt-rule-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 2px;
+  border-top: 1px dashed var(--line);
+  font-size: 12.5px;
+}
+.rt-rule-main { min-width: 0; }
+.rt-rule-main b { color: var(--text-strong); }
+
+/* 내역 입력의 ‘매달 반복 이체에도 등록’ — 고정지출 등록과 같은 모양 */
+.tx-rec-block { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--surface-2); }
+.tx-rec-toggle { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; font-weight: 700; cursor: pointer; }
+.tx-rec-toggle input { width: 17px; height: 17px; accent-color: var(--primary); }
+.tx-rec-toggle.on span { color: var(--primary-ink); }
+.tx-rec-body { margin-top: 9px; }
+.tx-rec-body .field { margin-bottom: 8px; }
+.rt-only-toggle { display: inline-flex; gap: 8px; align-items: center; margin-top: 10px; font-size: 12.5px; font-weight: 700; cursor: pointer; }
+.rt-only-toggle input { width: 17px; height: 17px; accent-color: var(--primary); }
+
+/* 통장 카드 최근 입출금의 [예정] — 잔액에 넣지 않은 반복 이체 */
+.badge-plan {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: #fbeecb;
+  color: #8a6a12;
+  white-space: nowrap;
+}
+.acc-entry.acc-plan { background: rgba(233, 217, 168, .18); border-radius: 6px; }
+.acc-entry.acc-plan .num.muted { color: #a38b4e; font-weight: 700; }
+
+@media (max-width: 620px) {
+  .rt-item { grid-template-columns: 26px minmax(0, 1fr); }
+  .rt-actions { grid-column: 2; justify-content: flex-start; margin-top: 2px; }
+}

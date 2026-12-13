@@ -664,6 +664,214 @@
     return { ok: true, accounts: list, from: at, to: to };
   }
 
+  /* ---------------------------------------------------------------- 매달 반복 이체 (v1.7.1) */
+  /* 규칙(state.recurringTransfers) — 매달 같은 날 같은 통장 사이로 옮기는 이체의 ‘틀’입니다.
+     { id, from, to, amount, memo, day(1~31 또는 'last'), startYm, active, createdAt }
+     이번 달 인스턴스(month.transferPlans) — 달마다 하나씩 생기는 ‘이번 달 예정/완료/건너뜀’입니다.
+     { id, ruleId, from, to, date, amount, memo, status, txId, edited }
+     예정(pending)·건너뜀(skipped)은 통장 잔액에 반영하지 않고, 완료(done)만 실제 이체 내역(tx)을
+     만들어 잔액·최근 입출금에 반영합니다. 그래서 잔액 계산은 예전 그대로입니다. */
+  var TRANSFER_PLAN_STATUS = ['pending', 'done', 'skipped'];
+  var TRANSFER_PLAN_LABEL = { pending: '이체 예정', done: '이체 완료', skipped: '건너뜀' };
+
+  function normalizeTransferPlanStatus(v) {
+    return TRANSFER_PLAN_STATUS.indexOf(v) >= 0 ? v : 'pending';
+  }
+
+  function transferPlanLabel(status) { return TRANSFER_PLAN_LABEL[normalizeTransferPlanStatus(status)]; }
+
+  /* 규칙 다듬기 — 통장 두 개가 다르고 금액·시작 달이 있어야 쓸 수 있는 규칙입니다. */
+  function normalizeRecurringTransfers(raw) {
+    var seen = [];
+    return (Array.isArray(raw) ? raw : []).map(function (r, i) {
+      var o = r || {};
+      var from = String(o.from || '');
+      var to = String(o.to || '');
+      var rule = {
+        id: String(o.id || ('rec-' + (i + 1))),
+        from: from,
+        to: to,
+        amount: Math.abs(num(o.amount)),
+        memo: String(o.memo || ''),
+        day: normalizeFixedDay(o.day),
+        startYm: isYM(o.startYm) ? o.startYm : '',
+        active: o.active === false ? false : true,
+        createdAt: num(o.createdAt)
+      };
+      if (!rule.from || !rule.to || rule.from === rule.to) return null;
+      if (!rule.amount || !rule.startYm) return null;
+      if (seen.indexOf(rule.id) >= 0) return null;
+      seen.push(rule.id);
+      return rule;
+    }).filter(function (r) { return !!r; });
+  }
+
+  /* 달별 인스턴스 다듬기 — 날짜·금액이 없는 줄은 버립니다. */
+  function normalizeTransferPlans(raw) {
+    return (Array.isArray(raw) ? raw : []).map(function (p, i) {
+      var o = p || {};
+      var status = normalizeTransferPlanStatus(o.status);
+      return {
+        id: String(o.id || ('plan-' + (i + 1))),
+        ruleId: String(o.ruleId || ''),
+        from: String(o.from || ''),
+        to: String(o.to || ''),
+        date: String(o.date || '').slice(0, 10),
+        amount: Math.abs(num(o.amount)),
+        memo: String(o.memo || ''),
+        status: status,
+        txId: status === 'done' ? String(o.txId || '') : '',
+        edited: !!o.edited
+      };
+    }).filter(function (p) { return !!p.date && p.amount > 0; });
+  }
+
+  /* 규칙 → 그 달의 인스턴스. id를 ‘규칙 + 달’로 정해 두어 PC·폰이 같은 달을 열어도 같은 줄이 됩니다. */
+  function transferPlanId(ruleId, ym) { return 'plan-' + String(ruleId || '') + '-' + String(ym || ''); }
+
+  /* 그 규칙이 그 달에 해당하는지 — 시작한 달부터, 해제(active:false)하면 그 뒤로는 없음 */
+  function recurringRuleApplies(rule, ym) {
+    if (!rule || rule.active === false) return false;
+    if (!isYM(rule.startYm) || !isYM(ym)) return false;
+    return rule.startYm <= ym;
+  }
+
+  /* 그 달에 실제로 며칠에 이체하는지 — 말일이면 그 달 마지막 날(2월 28/29일 등) */
+  function recurringTransferDate(rule, ym) {
+    var d = fixedDayOfMonth(rule && rule.day, ym) || 1;
+    return String(ym) + '-' + pad2(d);
+  }
+
+  /* ‘매월 25일’ / ‘매월 말일’ — 실제 날짜(date)를 주면 그 날짜의 일로 보여 줍니다. */
+  function recurringDayLabel(dayOrDate) {
+    var v = String(dayOrDate == null ? '' : dayOrDate);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return '매월 ' + Number(v.slice(8, 10)) + '일';
+    return fixedDayLabel(dayOrDate);
+  }
+
+  function transferPlanFromRule(rule, ym) {
+    return {
+      id: transferPlanId(rule.id, ym),
+      ruleId: String(rule.id || ''),
+      from: String(rule.from || ''),
+      to: String(rule.to || ''),
+      date: recurringTransferDate(rule, ym),
+      amount: Math.abs(num(rule.amount)),
+      memo: String(rule.memo || ''),
+      status: 'pending',
+      txId: '',
+      edited: false
+    };
+  }
+
+  /* 그 달에 규칙별 예정 이체가 없으면 만들어 둡니다(이미 있으면 건드리지 않음). 만든 개수를 돌려줍니다. */
+  function ensureTransferPlans(month, rules, ym) {
+    var m = (month && typeof month === 'object') ? month : null;
+    if (!m) return 0;
+    if (!Array.isArray(m.transferPlans)) m.transferPlans = [];
+    var key = isYM(ym) ? ym : (isYM(m.ym) ? m.ym : '');
+    if (!key) return 0;
+    var added = 0;
+    (Array.isArray(rules) ? rules : []).forEach(function (r) {
+      if (!recurringRuleApplies(r, key)) return;
+      var pid = transferPlanId(r.id, key);
+      var exists = m.transferPlans.some(function (p) {
+        return p && (p.id === pid || (p.ruleId && p.ruleId === r.id));
+      });
+      if (exists) return;
+      m.transferPlans.push(transferPlanFromRule(r, key));
+      added += 1;
+    });
+    return added;
+  }
+
+  /* 이미 열려 있는 달들에도 예정 이체를 채웁니다 — 규칙을 새로 만들었거나 클라우드에서 받았을 때. */
+  function backfillTransferPlans(months, rules, fromYm) {
+    var map = (months && typeof months === 'object') ? months : {};
+    var start = isYM(fromYm) ? fromYm : '';
+    var added = 0;
+    Object.keys(map).forEach(function (k) {
+      if (!isYM(k)) return;
+      if (start && k < start) return;
+      added += ensureTransferPlans(map[k], rules, k);
+    });
+    return added;
+  }
+
+  /* 규칙 해제 — 규칙을 멈추고, 그 달부터 아직 완료하지 않은 예정·건너뜀 줄을 지웁니다.
+     이미 완료한 이체(지난 기록)는 그대로 둡니다. 지운 개수를 돌려줍니다. */
+  function removeRecurringRule(months, ruleId, fromYm) {
+    var map = (months && typeof months === 'object') ? months : {};
+    var id = String(ruleId || '');
+    var start = isYM(fromYm) ? fromYm : '';
+    var removed = 0;
+    Object.keys(map).forEach(function (k) {
+      var m = map[k];
+      if (!m || !Array.isArray(m.transferPlans)) return;
+      if (start && k < start) return;
+      m.transferPlans = m.transferPlans.filter(function (p) {
+        if (!p || String(p.ruleId || '') !== id) return true;
+        if (p.status === 'done') return true;
+        removed += 1;
+        return false;
+      });
+    });
+    return removed;
+  }
+
+  /* ☑ 이체 완료 — 그 달에 실제 이체 내역(tx)을 만들어 두 통장 잔액에 반영합니다.
+     예정·건너뜀은 이 내역을 만들지 않아 잔액이 그대로입니다. */
+  function completeTransferPlan(month, plan) {
+    var m = month;
+    var p = plan;
+    if (!m || !p) return null;
+    if (p.status === 'done' && p.txId) return null;
+    if (!p.from || !p.to || p.from === p.to) return null;
+    if (!Array.isArray(m.txs)) m.txs = [];
+    var tx = {
+      id: uid('tx'), date: p.date, type: 'transfer', category: TRANSFER_CATEGORY,
+      memo: String(p.memo || ''), amount: Math.abs(num(p.amount)), method: '',
+      from: p.from, to: p.to, source: 'recurring'
+    };
+    m.txs.push(tx);
+    p.status = 'done';
+    p.txId = tx.id;
+    return tx;
+  }
+
+  /* ☐ 이체 완료 풀기 — 만들어 둔 이체 내역을 지워 두 통장 잔액을 원래대로 돌립니다. */
+  function reopenTransferPlan(months, plan) {
+    var p = plan;
+    if (!p) return false;
+    var removed = false;
+    if (p.txId) {
+      var id = p.txId;
+      Object.keys(months || {}).forEach(function (k) {
+        var mm = months[k];
+        if (!mm || !Array.isArray(mm.txs)) return;
+        var before = mm.txs.length;
+        mm.txs = mm.txs.filter(function (t) { return !t || t.id !== id; });
+        if (mm.txs.length !== before) removed = true;
+      });
+    }
+    p.status = 'pending';
+    p.txId = '';
+    return removed;
+  }
+
+  /* 한 달의 예정·완료·건너뜀 줄을 날짜순으로 — 화면·합계가 같은 순서를 씁니다. */
+  function transferPlansOf(month, ym) {
+    var m = month || {};
+    var key = isYM(ym) ? ym : '';
+    return normalizeTransferPlans(m.transferPlans).filter(function (p) {
+      return !key || p.date.slice(0, 7) === key;
+    }).sort(function (x, y) {
+      var d = String(x.date).localeCompare(String(y.date));
+      if (d !== 0) return d;
+      return String(x.id).localeCompare(String(y.id));
+    });
+  }
+
   function normalizeAssets(a) {
     var o = a || {};
     return {
@@ -682,7 +890,9 @@
       salary: num(o.salary),
       fixedGroups: (Array.isArray(o.fixedGroups) ? o.fixedGroups : []).map(normalizeGroup),
       txs: (Array.isArray(o.txs) ? o.txs : []).map(normalizeTx),
-      assets: normalizeAssets(o.assets)
+      assets: normalizeAssets(o.assets),
+      /* 매달 반복 이체의 그 달 줄(예정·완료·건너뜀). 없던 달은 빈 목록입니다. */
+      transferPlans: normalizeTransferPlans(o.transferPlans)
     };
   }
 
@@ -693,7 +903,8 @@
       theme: THEMES.indexOf(s.theme) >= 0 ? s.theme : 'mint',
       settings: Object.assign(defaultSettings(), s.settings || {}),
       months: {},
-      accounts: []
+      accounts: [],
+      recurringTransfers: []
     };
     out.settings.cloud = normalizeCloudSettings(s.settings && s.settings.cloud);
     out.settings.cardBillingDays = normalizeCardBillingDays(out.settings.cardBillingDays);
@@ -710,9 +921,12 @@
     /* 예전에 저장된 구형 모델(또는 빈 값)은 최신 모델로 조용히 옮깁니다 */
     out.settings.geminiModel = normalizeGeminiModel(out.settings.geminiModel);
     var months = s.months || {};
+    out.months = {};
     Object.keys(months).forEach(function (k) {
       out.months[k] = normalizeMonth(k, months[k]);
     });
+    /* 매달 반복 이체 규칙 — 없던 기록(v1.7.0 이전)은 빈 목록입니다. */
+    out.recurringTransfers = normalizeRecurringTransfers(s.recurringTransfers);
     out.accounts = (Array.isArray(s.accounts) ? s.accounts : []).map(function (a, i) {
       var o = a || {};
       return {
@@ -2090,6 +2304,15 @@
     normalizeAccountKind: normalizeAccountKind, accountKindLabel: accountKindLabel,
     moveAccount: moveAccount,
     normalizeAdjustments: normalizeAdjustments, normalizePrepayments: normalizePrepayments,
+    TRANSFER_PLAN_STATUS: TRANSFER_PLAN_STATUS, TRANSFER_PLAN_LABEL: TRANSFER_PLAN_LABEL,
+    normalizeTransferPlanStatus: normalizeTransferPlanStatus, transferPlanLabel: transferPlanLabel,
+    normalizeRecurringTransfers: normalizeRecurringTransfers, normalizeTransferPlans: normalizeTransferPlans,
+    transferPlanId: transferPlanId, recurringRuleApplies: recurringRuleApplies,
+    recurringTransferDate: recurringTransferDate, recurringDayLabel: recurringDayLabel,
+    transferPlanFromRule: transferPlanFromRule, ensureTransferPlans: ensureTransferPlans,
+    backfillTransferPlans: backfillTransferPlans, removeRecurringRule: removeRecurringRule,
+    transferPlansOf: transferPlansOf,
+    completeTransferPlan: completeTransferPlan, reopenTransferPlan: reopenTransferPlan,
     cardAdjustTotal: cardAdjustTotal, cardPrepayTotal: cardPrepayTotal,
     bankPrepayments: bankPrepayments, prepayNet: prepayNet, cardBill: cardBill,
     installmentGroups: installmentGroups, installmentSummary: installmentSummary,

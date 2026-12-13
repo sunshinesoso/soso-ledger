@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""소소 가계부 화면(E2E) 테스트 — 실제 브라우저에서 v1.7.0 화면을 조작합니다.
+"""소소 가계부 화면(E2E) 테스트 — 실제 브라우저에서 v1.7.1 화면을 조작합니다.
 
 계산 테스트(tests/run_tests.py)와 별개로, 화면이 그려지고 버튼이 실제로 동작하는지 봅니다.
   - 데스크톱(1440px)·모바일(390px) 두 화면
@@ -20,6 +20,14 @@ import sys
 import threading
 from functools import partial
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+
+LIBS = '/workspace/libs/usr/lib/x86_64-linux-gnu'
+
+# Playwright 브라우저가 시스템 라이브러리를 찾도록 (없으면 그냥 진행)
+if os.path.isdir(LIBS) and LIBS not in os.environ.get('LD_LIBRARY_PATH', ''):
+    _env = dict(os.environ)
+    _env['LD_LIBRARY_PATH'] = LIBS + (':' + _env['LD_LIBRARY_PATH'] if _env.get('LD_LIBRARY_PATH') else '')
+    os.execve(sys.executable, [sys.executable] + sys.argv, _env)
 
 from playwright.sync_api import sync_playwright
 
@@ -172,7 +180,7 @@ def desktop(browser, base):
     page.wait_for_timeout(600)
     page.click('[data-action="open-settings"]')
     page.wait_for_timeout(450)
-    check('설정에 버전 1.7.0', '버전 1.7.0' in page.inner_text('#modalRoot'), page.inner_text('#modalRoot')[-200:])
+    check('설정에 버전 1.7.1', '버전 1.7.1' in page.inner_text('#modalRoot'), page.inner_text('#modalRoot')[-200:])
     page.click('[data-action="close-modal"]')
     page.click('.tab[data-tab="card"]')
     page.wait_for_timeout(300)
@@ -228,7 +236,7 @@ def live(browser):
     check('라이브 탭 7개', len(tabs) == 7 and tabs[-1] == '카드', tabs)
     page.click('[data-action="open-settings"]')
     page.wait_for_timeout(600)
-    check('라이브 버전 1.7.0', '버전 1.7.0' in page.inner_text('#modalRoot'), page.inner_text('#modalRoot')[-200:])
+    check('라이브 버전 1.7.1', '버전 1.7.1' in page.inner_text('#modalRoot'), page.inner_text('#modalRoot')[-200:])
     page.click('[data-action="close-modal"]')
     page.click('.tab[data-tab="card"]')
     page.wait_for_timeout(500)

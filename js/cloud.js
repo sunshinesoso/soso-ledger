@@ -437,6 +437,7 @@
   /* 동기화에 의미 있는 부분만 비교(연결 정보·기기별 값 제외) */
   function comparable(state) {
     var s = state || {};
+    var core = root.SosoCore;
     var settings = Object.assign({}, s.settings || {});
     delete settings.cloud;
     delete settings.geminiKey;
@@ -492,21 +493,56 @@
         color: o.color,
         entries: o.entries || []
       };
-      var core = root.SosoCore;
+      var core0 = root.SosoCore;
       if (o.linkedBankId) out.linkedBankId = String(o.linkedBankId);
-      var adj = (core && core.normalizeAdjustments) ? core.normalizeAdjustments(o.adjustments) : [];
+      var adj = (core0 && core0.normalizeAdjustments) ? core0.normalizeAdjustments(o.adjustments) : [];
       if (adj.length) {
         out.adjustments = adj.map(function (x) { return { id: x.id, ym: x.ym, amount: x.amount, memo: x.memo }; })
           .sort(function (x, y) { return String(x.id).localeCompare(String(y.id)); });
       }
-      var pre = (core && core.normalizePrepayments) ? core.normalizePrepayments(o.prepayments) : [];
+      var pre = (core0 && core0.normalizePrepayments) ? core0.normalizePrepayments(o.prepayments) : [];
       if (pre.length) {
         out.prepayments = pre.map(function (x) { return { id: x.id, date: x.date, bankId: x.bankId, amount: x.amount, memo: x.memo }; })
           .sort(function (x, y) { return String(x.id).localeCompare(String(y.id)); });
       }
       return out;
     });
-    return JSON.stringify({ theme: s.theme, settings: settings, months: s.months || {}, accounts: accounts });
+    /* 매달 반복 이체(v1.7.1) — 규칙은 state.recurringTransfers, 달별 예정 줄은 month.transferPlans 입니다.
+       없던 기록(예전 버전이 올린 문서)과도 같게 비교하려고 빈 목록은 넣지 않고, 순서가 달라도
+       같은 내용이 되도록 id 순으로 정렬합니다. */
+    var months = {};
+    var src = (s.months && typeof s.months === 'object') ? s.months : {};
+    Object.keys(src).forEach(function (k) {
+      var m = src[k] || {};
+      months[k] = {
+        ym: m.ym || k,
+        salary: Number(m.salary) || 0,
+        fixedGroups: m.fixedGroups || [],
+        txs: m.txs || [],
+        assets: m.assets || { deposit: 0, savings: 0, invest: 0, debt: 0 }
+      };
+      var plans = (core && core.normalizeTransferPlans) ? core.normalizeTransferPlans(m.transferPlans) : [];
+      if (plans.length) {
+        months[k].transferPlans = plans.map(function (p) {
+          return {
+            id: p.id, ruleId: p.ruleId, from: p.from, to: p.to, date: p.date,
+            amount: p.amount, memo: p.memo, status: p.status, txId: p.txId,
+            edited: !!p.edited
+          };
+        }).sort(function (x, y) { return String(x.id).localeCompare(String(y.id)); });
+      }
+    });
+    var rules = (core && core.normalizeRecurringTransfers) ? core.normalizeRecurringTransfers(s.recurringTransfers) : [];
+    var recurring = rules.map(function (r) {
+      return {
+        id: r.id, from: r.from, to: r.to, amount: r.amount, memo: r.memo,
+        day: r.day, startYm: r.startYm, active: r.active !== false
+      };
+    }).sort(function (x, y) { return String(x.id).localeCompare(String(y.id)); });
+    return JSON.stringify({
+      theme: s.theme, settings: settings, months: months, accounts: accounts,
+      recurringTransfers: recurring
+    });
   }
 
   function sameData(a, b) { return comparable(a) === comparable(b); }

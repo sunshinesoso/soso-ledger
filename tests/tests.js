@@ -1897,6 +1897,165 @@
     });
   }
 
+  /* ================================================================ 매달 반복 이체 테스트 (v1.7.1)
+     규칙 정리 → 달별 예정 줄 생성 → 예정은 잔액 그대로 → 체크/해제 시 두 통장 잔액 반영/되돌림
+     → 건너뜀 → 뒤 달 채우기 → 해제 → 클라우드 비교(comparable) */
+  function runRecurringTransferTests() {
+    var C = root.SosoCore;
+    var CL = root.SosoCloud;
+
+    function monthOf(ym) {
+      return { ym: ym, salary: 0, fixedGroups: [], txs: [], assets: { deposit: 0, savings: 0, invest: 0, debt: 0 } };
+    }
+
+    /* --- 규칙 다듬기 */
+    var rules = C.normalizeRecurringTransfers([
+      { id: 'r1', from: 'a', to: 'b', amount: 10000, memo: '구독', day: 'last', startYm: '2026-12' },
+      { id: 'r2', from: 'a', to: 'a', amount: 10000, day: 25, startYm: '2026-12' },
+      { id: 'r3', from: 'a', to: 'b', amount: 0, day: 25, startYm: '2026-12' },
+      { id: 'r4', from: 'a', to: 'b', amount: 5000, day: 31 },
+      { id: 'r1', from: 'a', to: 'b', amount: 7000, day: 1, startYm: '2026-12' }
+    ]);
+    eq('반복 이체: 같은 통장·금액 없음·시작 달 없음은 버림', rules.map(function (r) { return r.id; }), ['r1']);
+    eq('반복 이체: 말일 규칙 유지', [rules[0].day, rules[0].amount, rules[0].active], ['last', 10000, true]);
+
+    /* --- 달별 예정 줄 만들기 */
+    var rule = {
+      id: 'rec-1', from: 'acc-a', to: 'acc-b', amount: 10000, memo: '구독 적립',
+      day: 25, startYm: '2026-12', active: true
+    };
+    var s = C.normalizeState({
+      months: { '2026-11': monthOf('2026-11'), '2026-12': monthOf('2026-12'), '2027-01': monthOf('2027-01') },
+      accounts: [
+        { id: 'acc-a', name: '생활비 통장', opening: 500000 },
+        { id: 'acc-b', name: '적립 통장', opening: 0 }
+      ]
+    });
+    s.recurringTransfers.push(rule);
+    var addedDec = C.ensureTransferPlans(s.months['2026-12'], s.recurringTransfers, '2026-12');
+    var addedNov = C.ensureTransferPlans(s.months['2026-11'], s.recurringTransfers, '2026-11');
+    var addedAgain = C.ensureTransferPlans(s.months['2026-12'], s.recurringTransfers, '2026-12');
+    eq('반복 이체: 그 달 예정 줄 자동 생성(한 번만)', [addedDec, addedNov, addedAgain], [1, 0, 0]);
+    eq('반복 이체: 시작 달 이전에는 안 생김', s.months['2026-11'].transferPlans.length, 0);
+    eq('반복 이체: 예정 상태·날짜·금액', [
+      s.months['2026-12'].transferPlans[0].status,
+      s.months['2026-12'].transferPlans[0].date,
+      s.months['2026-12'].transferPlans[0].amount
+    ], ['pending', '2026-12-25', 10000]);
+    eq('반복 이체: 예정 줄 id는 규칙+달로 고정', s.months['2026-12'].transferPlans[0].id, 'plan-rec-1-2026-12');
+    eq('반복 이체: PC·폰이 같은 달을 열어도 같은 id', C.transferPlanFromRule(rule, '2027-01').id, 'plan-rec-1-2027-01');
+    eq('반복 이체: 없는 달·규칙은 그대로', C.ensureTransferPlans(null, s.recurringTransfers, '2026-12'), 0);
+
+    /* --- 말일·짧은 달 */
+    var lastRule = { id: 'rec-last', from: 'acc-a', to: 'acc-b', amount: 1000, day: 'last', startYm: '2026-02', active: true };
+    eq('반복 이체: 말일은 그 달 마지막 날', [
+      C.recurringTransferDate(lastRule, '2026-02'),
+      C.recurringTransferDate(lastRule, '2024-02'),
+      C.recurringTransferDate(lastRule, '2026-12')
+    ], ['2026-02-28', '2024-02-29', '2026-12-31']);
+    eq('반복 이체: 31일 규칙은 짧은 달에서 말일로', C.recurringTransferDate({ id: 'x', day: 31 }, '2026-02'), '2026-02-28');
+    eq('반복 이체: 날짜 표기', [
+      C.recurringDayLabel('2026-12-25'), C.recurringDayLabel('last'), C.recurringDayLabel(25)
+    ], ['매월 25일', '매월 말일', '매월 25일']);
+
+    /* --- 예정만 있을 때는 잔액·최근 입출금 그대로 */
+    function balOf(id) {
+      return C.accountBalance(s.accounts.filter(function (a) { return a.id === id; })[0],
+        { months: s.months, accounts: s.accounts });
+    }
+    var before = [balOf('acc-a'), balOf('acc-b')];
+    eq('반복 이체: 예정만 있을 때 두 통장 잔액 그대로', [balOf('acc-a'), balOf('acc-b')], before);
+    eq('반복 이체: 예정은 최근 입출금에 안 들어감', C.accountMoves(s.accounts[0], s.months, s.accounts).length, 0);
+    eq('반복 이체: 예정은 자산 합계에도 그대로', C.accountsTotal(s.accounts, { months: s.months, accounts: s.accounts }), 500000);
+
+    /* --- ☑ 체크 → 실제 이체 내역 → 두 통장 잔액 반영 */
+    var decPlan = s.months['2026-12'].transferPlans[0];
+    var made = C.completeTransferPlan(s.months['2026-12'], decPlan);
+    ok('반복 이체: 체크하면 이체 내역이 생김', !!made && made.type === 'transfer' && made.source === 'recurring', made);
+    eq('반복 이체: 체크하면 완료·txId 연결', [decPlan.status, decPlan.txId === made.id], ['done', true]);
+    eq('반복 이체: 보내는 통장 -금액', balOf('acc-a'), before[0] - 10000);
+    eq('반복 이체: 받는 통장 +금액', balOf('acc-b'), before[1] + 10000);
+    eq('반복 이체: 월 지출 합계에는 안 들어감', C.monthSummary(s.months['2026-12']).variableExpense, 0);
+    eq('반복 이체: 최근 입출금에 ⇄ 이체로 나옴', C.accountMoves(s.accounts[0], s.months, s.accounts).length, 1);
+    eq('반복 이체: 이미 완료면 또 만들지 않음', C.completeTransferPlan(s.months['2026-12'], decPlan), null);
+
+    /* --- ☐ 체크 풀기 → 잔액 되돌림 */
+    ok('반복 이체: 체크를 풀면 이체 내역이 지워짐', C.reopenTransferPlan(s.months, decPlan), 'removed');
+    eq('반복 이체: 체크 풀면 상태·잔액 되돌림',
+      [decPlan.status, decPlan.txId, balOf('acc-a'), balOf('acc-b')], ['pending', '', before[0], before[1]]);
+
+    /* --- 건너뜀은 잔액 그대로 */
+    decPlan.status = 'skipped';
+    eq('반복 이체: 건너뜀은 잔액·입출금 그대로',
+      [balOf('acc-a'), balOf('acc-b'), C.accountMoves(s.accounts[0], s.months, s.accounts).length],
+      [before[0], before[1], 0]);
+    decPlan.status = 'pending';
+
+    /* --- 시작 달 이후 이미 열려 있던 달도 채움 */
+    eq('반복 이체: 이미 열린 뒤 달도 채움', C.backfillTransferPlans(s.months, s.recurringTransfers, rule.startYm), 1);
+    eq('반복 이체: 뒤 달 예정 날짜', C.transferPlansOf(s.months['2027-01'], '2027-01')[0].date, '2027-01-25');
+    eq('반복 이체: 시작 달 이전 달은 그대로', s.months['2026-11'].transferPlans.length, 0);
+
+    /* --- 날짜순 정렬 · 그 달 줄만 */
+    var m2 = monthOf('2026-12');
+    m2.transferPlans = [
+      { id: 'p2', ruleId: 'x', from: 'a', to: 'b', date: '2026-12-25', amount: 1, status: 'pending' },
+      { id: 'p1', ruleId: 'y', from: 'a', to: 'b', date: '2026-12-05', amount: 1, status: 'pending' },
+      { id: 'p3', ruleId: 'z', from: 'a', to: 'b', date: '2026-12-15', amount: 1, status: 'done' },
+      { id: 'p4', ruleId: 'w', from: 'a', to: 'b', date: '2027-01-05', amount: 1, status: 'pending' }
+    ];
+    eq('반복 이체: 그 달 줄만 날짜순', C.transferPlansOf(m2, '2026-12').map(function (p) { return p.id; }), ['p1', 'p3', 'p2']);
+
+    /* --- 해제: 예정·건너뜀은 지우고 완료는 남김 */
+    C.completeTransferPlan(s.months['2026-12'], s.months['2026-12'].transferPlans[0]);
+    s.months['2027-01'].transferPlans[0].status = 'skipped';
+    var removedCount = C.removeRecurringRule(s.months, rule.id, '2026-12');
+    eq('반복 이체: 해제하면 예정·건너뜀만 지움', removedCount, 1);
+    eq('반복 이체: 해제해도 완료한 이체는 남김',
+      [s.months['2026-12'].transferPlans.length, s.months['2026-12'].transferPlans[0].status], [1, 'done']);
+    eq('반복 이체: 해제한 달 예정은 사라짐', s.months['2027-01'].transferPlans.length, 0);
+    s.recurringTransfers = s.recurringTransfers.filter(function (r) { return r.id !== rule.id; });
+    s.months['2027-02'] = monthOf('2027-02');
+    eq('반복 이체: 해제한 규칙은 새 줄을 안 만듦',
+      C.ensureTransferPlans(s.months['2027-02'], s.recurringTransfers, '2027-02'), 0);
+
+    /* --- 클라우드 비교 (comparable) — 예전 기록과도 같게, 내용이 다르면 다르게 */
+    var v170 = {
+      theme: 'mint', settings: C.defaultSettings(),
+      months: { '2026-12': monthOf('2026-12') }, accounts: []
+    };
+    var v171 = C.normalizeState(v170);
+    ok('반복 이체: v1.7.0 기록과 새 기록을 같은 내용으로 비교', CL.comparable(v170) === CL.comparable(v171), 'diff');
+    v171.recurringTransfers.push({
+      id: 'rec-1', from: 'a', to: 'b', amount: 10000, memo: '', day: 25, startYm: '2026-12', active: true
+    });
+    ok('반복 이체: 규칙이 생기면 다른 기록으로 판단', CL.comparable(v170) !== CL.comparable(v171), 'same');
+
+    var base = C.normalizeState(v170);
+    base.recurringTransfers = [{
+      id: 'rec-1', from: 'a', to: 'b', amount: 10000, memo: '구독', day: 25, startYm: '2026-12', active: true
+    }];
+    C.ensureTransferPlans(base.months['2026-12'], base.recurringTransfers, '2026-12');
+    var twin = JSON.parse(JSON.stringify(base));
+    ok('반복 이체: 같은 예정 줄은 같은 기록', CL.comparable(base) === CL.comparable(twin), 'diff');
+    twin.months['2026-12'].transferPlans[0].status = 'done';
+    twin.months['2026-12'].transferPlans[0].txId = 'tx-9';
+    ok('반복 이체: 체크 상태가 다르면 다른 기록', CL.comparable(base) !== CL.comparable(twin), 'same');
+
+    var withTwo = JSON.parse(JSON.stringify(base));
+    var extraPlan = { id: 'plan-aaa-first', ruleId: 'rec-2', from: 'a', to: 'b', date: '2026-12-05', amount: 5000, memo: '', status: 'pending', txId: '', edited: false };
+    withTwo.months['2026-12'].transferPlans = [extraPlan, withTwo.months['2026-12'].transferPlans[0]];
+    var reversed = JSON.parse(JSON.stringify(withTwo));
+    reversed.months['2026-12'].transferPlans.reverse();
+    ok('반복 이체: 예정 줄 순서가 달라도 같은 기록', CL.comparable(withTwo) === CL.comparable(reversed), 'diff');
+
+    var doc = CL.makeDoc(base, { now: 1000, deviceId: 'PC' });
+    ok('반복 이체: 클라우드 문서에 규칙·예정 줄이 실림',
+      doc.state.recurringTransfers.length === 1 && doc.state.months['2026-12'].transferPlans.length === 1, doc.state.recurringTransfers);
+    ok('반복 이체: 클라우드에서 받은 기록 그대로',
+      CL.comparable(C.normalizeState(doc.state)) === CL.comparable(base), 'diff');
+  }
+
   function runAll() {
     try { run(); }
     catch (e) { results.push({ name: '계산 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) }); }
@@ -1911,6 +2070,10 @@
       .then(function () { return runEngineTests(); })
       .catch(function (e) {
         results.push({ name: '동기화 엔진 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) });
+      })
+      .then(function () { runRecurringTransferTests(); })
+      .catch(function (e) {
+        results.push({ name: '반복 이체 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) });
       })
       .then(function () { return summaryOf(); });
   }
