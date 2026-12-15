@@ -2424,6 +2424,106 @@
     ok('반복 저축 이체: 규칙의 표시가 다르면 다른 기록으로 판단', CL.comparable(ruleOn) !== CL.comparable(ruleOff), 'same');
   }
 
+  /* ================================================================ JSON 내보내기 — API 키 제외 (v1.7.6) */
+  function runExportKeyTests() {
+    var C = root.SosoCore;
+    var FAKE_GEMINI = 'test-gemini-key-do-not-print-0001';
+    var FAKE_FIREBASE = 'test-firebase-api-key-0002';
+
+    var live = C.normalizeState({
+      theme: 'chiikawa',
+      settings: {
+        geminiKey: FAKE_GEMINI,
+        defaultSalary: 5000000,
+        cloud: {
+          enabled: true,
+          ledgerId: 'soso-home',
+          docId: 'doc-abc',
+          pinHash: 'hash-xyz',
+          includeKeys: true,
+          config: { apiKey: FAKE_FIREBASE, projectId: 'soso-proj', appId: '1:2:web:3' }
+        }
+      },
+      months: {
+        '2026-12': {
+          ym: '2026-12', salary: 5000000,
+          fixedGroups: [{ id: 'g1', name: '저축', items: [{ id: 'i1', name: '적금', expected: 300000, actual: 300000, category: '저축', kind: 'saving', day: 25 }] }],
+          txs: [{ id: 't1', date: '2026-12-03', type: 'expense', category: '식비', memo: '장보기', amount: 40000, method: '국민카드' }]
+        }
+      },
+      accounts: [{ id: 'acc-a', name: '생활비 통장', opening: 1000000 }]
+    });
+
+    var out = C.exportState(live);
+    eq('내보내기: Gemini 키는 빈 값으로', out.settings.geminiKey, '');
+    eq('내보내기: 클라우드 Firebase apiKey 도 빈 값으로', out.settings.cloud.config.apiKey, '');
+    ok('내보내기: 파일 어디에도 Gemini 키가 없음', JSON.stringify(out).indexOf(FAKE_GEMINI) < 0, 'geminiKey exposed');
+    ok('내보내기: 파일 어디에도 클라우드 API 키가 없음', JSON.stringify(out).indexOf(FAKE_FIREBASE) < 0, 'cloud apiKey exposed');
+    eq('내보내기: 원래 상태의 Gemini 키는 그대로', live.settings.geminiKey, FAKE_GEMINI);
+    eq('내보내기: 원래 상태의 클라우드 API 키도 그대로', live.settings.cloud.config.apiKey, FAKE_FIREBASE);
+
+    /* 기록·설정은 그대로 담깁니다(백업 목적 유지) */
+    eq('내보내기: 내역이 그대로', [out.months['2026-12'].txs.length, out.months['2026-12'].txs[0].amount], [1, 40000]);
+    eq('내보내기: 고정지출·통장·테마도 그대로',
+      [out.months['2026-12'].fixedGroups[0].items[0].actual, out.accounts[0].name, out.theme], [300000, '생활비 통장', 'chiikawa']);
+    eq('내보내기: 클라우드의 나머지 설정은 남김',
+      [out.settings.cloud.ledgerId, out.settings.cloud.config.projectId, out.settings.cloud.config.appId, out.settings.cloud.includeKeys],
+      ['soso-home', 'soso-proj', '1:2:web:3', true]);
+    eq('내보내기: 다른 설정값도 그대로', out.settings.defaultSalary, 5000000);
+
+    /* 키 칸이 아예 없는 기록·설정에서도 오류 없이 */
+    var bare = C.exportState({ months: {}, settings: { defaultSalary: 100 } });
+    eq('내보내기: 키 칸·클라우드 설정이 없던 기록도 그대로', [bare.settings.geminiKey === undefined, bare.settings.cloud === undefined, bare.settings.defaultSalary], [true, true, 100]);
+    ok('내보내기: 빈 값 대상도 안전', C.exportState(null) && C.exportState(undefined) !== null, 'null');
+
+    /* ---- 불러오기: 새 파일(키 없음) → 이 브라우저의 키를 그대로 ---- */
+    var sameDevice = C.importState(out, live);
+    eq('불러오기: 새 파일이면 이 기기의 Gemini 키 유지', sameDevice.settings.geminiKey, FAKE_GEMINI);
+    eq('불러오기: 새 파일이면 이 기기의 클라우드 API 키 유지', sameDevice.settings.cloud.config.apiKey, FAKE_FIREBASE);
+    eq('불러오기: 새 파일이면 연결 정보는 이 기기 것 그대로(프로젝트 안 섞임)',
+      sameDevice.settings.cloud.config.projectId, 'soso-proj');
+    eq('불러오기: 파일의 기록이 들어옴', sameDevice.months['2026-12'].txs[0].amount, 40000);
+
+    /* 다른 프로젝트에 연결된 기기 — 파일의 projectId 와 이 기기 apiKey 를 섞지 않음 */
+    var otherDevice = C.normalizeState({ settings: { cloud: {
+      enabled: true, ledgerId: 'my-home', docId: 'doc-mine',
+      config: { apiKey: 'test-other-device-key-0005', projectId: 'other-proj', appId: '9:9:web:9' }
+    } } });
+    var mixed = C.importState(out, otherDevice);
+    eq('불러오기: 다른 기기의 연결 정보는 그대로(섞이지 않음)',
+      [mixed.settings.cloud.config.apiKey, mixed.settings.cloud.config.projectId, mixed.settings.cloud.config.appId, mixed.settings.cloud.ledgerId],
+      ['test-other-device-key-0005', 'other-proj', '9:9:web:9', 'my-home']);
+    eq('불러오기: 다른 기기에서도 기록·카테고리는 파일 것', mixed.months['2026-12'].txs[0].memo, '장보기');
+
+    /* 새 기기(저장된 키 없음) → 키는 비어 있고 나머지는 복원 */
+    var fresh = C.importState(out, C.normalizeState({}));
+    eq('불러오기: 키가 없던 기기에서는 빈 키', fresh.settings.geminiKey, '');
+    eq('불러오기: 키가 없던 기기도 기록은 복원', fresh.accounts[0].name, '생활비 통장');
+
+    /* ---- 불러오기: 예전 파일(키 들어 있음) → 파일의 키를 따름 ---- */
+    var legacy = C.exportState(live);
+    legacy.settings.geminiKey = 'test-legacy-gemini-key-0003';
+    legacy.settings.cloud.config.apiKey = 'test-legacy-firebase-key-0004';
+    var fromLegacy = C.importState(legacy, live);
+    eq('불러오기: 키가 든 예전 파일은 파일의 Gemini 키를 씀', fromLegacy.settings.geminiKey, 'test-legacy-gemini-key-0003');
+    eq('불러오기: 키가 든 예전 파일은 파일의 클라우드 키를 씀', fromLegacy.settings.cloud.config.apiKey, 'test-legacy-firebase-key-0004');
+
+    /* ---- 왕복: 내보낸 파일을 다시 불러와도 기록이 같고 키만 기기 값 ---- */
+    var back = C.importState(JSON.parse(JSON.stringify(out)), live);
+    eq('왕복: 내역·계정·고정지출 그대로',
+      [back.months['2026-12'].txs[0].memo, back.accounts[0].opening, back.months['2026-12'].fixedGroups[0].items[0].name],
+      ['장보기', 1000000, '적금']);
+    ok('왕복: 불러온 상태에는 키가 원래 값으로 돌아옴', back.settings.geminiKey === FAKE_GEMINI && back.settings.cloud.config.apiKey === FAKE_FIREBASE, 'keys');
+    eq('왕복: 원본 state 는 변하지 않음', live.settings.geminiKey, FAKE_GEMINI);
+
+    /* 클라우드로 올릴 때도 같은 키가 실리지 않는지(기존 규칙 회귀 확인) */
+    var CL = root.SosoCloud;
+    if (CL && CL.makeDoc) {
+      var docText = JSON.stringify(CL.makeDoc(live, { now: 1000, deviceId: 'PC' }));
+      ok('클라우드 문서에도 Gemini 키 없음', docText.indexOf(FAKE_GEMINI) < 0, 'cloud doc exposed key');
+    }
+  }
+
   function runAll() {
     try { run(); }
     catch (e) { results.push({ name: '계산 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) }); }
@@ -2454,6 +2554,10 @@
       .then(function () { runSavingsTransferTests(); })
       .catch(function (e) {
         results.push({ name: '저축성 이체 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) });
+      })
+      .then(function () { runExportKeyTests(); })
+      .catch(function (e) {
+        results.push({ name: 'JSON 내보내기 키 제외 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) });
       })
       .then(function () { return summaryOf(); });
   }

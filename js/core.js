@@ -1132,6 +1132,47 @@
     return out;
   }
 
+  /* ---------------------------------------------------------------- 저장 파일(JSON)
+     내보낸 파일에는 비밀값(API 키)을 담지 않습니다.
+       · settings.geminiKey            — 영수증 AI에 쓰는 Gemini 키 (이 브라우저에만 두는 값)
+       · settings.cloud.config.apiKey  — 클라우드 동기화용 Firebase 웹 API 키
+     칸을 지우지 않고 빈 문자열로 두어 예전 파일과 모양이 같게 하고,
+     불러올 때(importState) 이 기기에 있던 값으로 다시 채웁니다. */
+  function stripApiKeys(state) {
+    var copy = JSON.parse(JSON.stringify(state && typeof state === 'object' ? state : {}));
+    var st = copy.settings;
+    if (!st || typeof st !== 'object') return copy;
+    if ('geminiKey' in st) st.geminiKey = '';
+    var cloud = st.cloud;
+    if (cloud && typeof cloud === 'object' && cloud.config && typeof cloud.config === 'object'
+        && 'apiKey' in cloud.config) {
+      cloud.config.apiKey = '';
+    }
+    return copy;
+  }
+
+  /* JSON 내보내기용 상태 — 원본 state 는 건드리지 않고 키만 뺀 사본을 돌려줍니다. */
+  function exportState(state) {
+    return stripApiKeys(state);
+  }
+
+  /* 저장 파일 불러오기 — 파일의 비밀값 칸이 비어 있으면(키를 뺀 새 파일) 이 기기에 있던 값을 그대로 씁니다.
+     예전 파일처럼 키가 들어 있으면 파일의 값을 따릅니다(그대로 복원).
+     클라우드 연결 정보는 ‘이 기기의 설정’이라, 키가 빠진 파일의 projectId·appId 에
+     이 기기의 apiKey 를 섞으면 연결이 깨집니다 — 그때는 이 기기의 연결 정보를 통째로 그대로 둡니다. */
+  function importState(raw, current) {
+    var incoming = JSON.parse(JSON.stringify(raw && typeof raw === 'object' ? raw : {}));
+    var cur = (current && current.settings && typeof current.settings === 'object') ? current.settings : {};
+    if (!incoming.settings || typeof incoming.settings !== 'object') incoming.settings = {};
+    if (!incoming.settings.geminiKey && cur.geminiKey) incoming.settings.geminiKey = String(cur.geminiKey);
+    var fileCloud = incoming.settings.cloud;
+    var fileCfg = fileCloud && typeof fileCloud === 'object' ? fileCloud.config : null;
+    if (!(fileCfg && typeof fileCfg === 'object' && fileCfg.apiKey) && cur.cloud) {
+      incoming.settings.cloud = JSON.parse(JSON.stringify(cur.cloud));
+    }
+    return normalizeState(incoming);
+  }
+
   function emptyMonth(key, salary) {
     return normalizeMonth(key, { ym: key, salary: salary || 0 });
   }
@@ -2535,6 +2576,7 @@
     defaultCloud: defaultCloud, normalizeCloudSettings: normalizeCloudSettings,
     CLOUD_CONFIG_KEYS: CLOUD_CONFIG_KEYS,
     normalizeState: normalizeState, normalizeMonth: normalizeMonth,
+    exportState: exportState, importState: importState, stripApiKeys: stripApiKeys,
     emptyMonth: emptyMonth,
     fixedTotals: fixedTotals, savingTotal: savingTotal, savingsTransferTotal: savingsTransferTotal,
     monthSummary: monthSummary, categoryBreakdown: categoryBreakdown,

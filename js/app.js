@@ -7,6 +7,8 @@
 
   var C = window.SosoCore;
   var CL = window.SosoCloud || null;
+  /* 설정 화면에 보이는 앱 버전 — sw.js 의 CACHE_NAME 과 함께 올립니다. */
+  var APP_VERSION = '1.7.6';
   var STORE_KEY = 'soso-ledger:data:v1';
   var UI_KEY = 'soso-ledger:ui:v1';
   /* 동기화 기기 ID·마지막 동기화 시각은 '데이터'가 아니라 기기 정보라 따로 둡니다(클라우드로 나가지 않음) */
@@ -3540,6 +3542,7 @@
       '<p>키는 이 브라우저에만 저장되고 서버로 보내지 않습니다. 집 PC의 Ollama는 <span class="kbd">OLLAMA_ORIGINS</span> 설정이 필요할 수 있어요. 폰에서 쓰려면 같은 와이파이의 PC 주소(예: http://192.168.0.10:11434)를 넣으세요.</p></div>' +
 
       '<div class="settings-section"><h3>데이터 백업</h3><p>JSON 파일은 만일을 대비한 사본입니다. 클라우드 동기화를 켜면 PC·폰이 자동으로 맞춰지고, 끄면 이 기기 브라우저에만 저장됩니다.<br>기록을 자동으로 덮어쓸 때는 직전 기록을 자동으로 백업해 둡니다.</p>' +
+      '<p class="tiny muted">내보낸 JSON에는 <b>Gemini 키·클라우드 API 키가 들어가지 않습니다</b>. 불러올 때는 이 브라우저에 저장된 키를 그대로 씁니다(키가 든 예전 파일은 그 파일의 키를 씁니다).</p>' +
       '<div class="inline-actions">' +
       '<button type="button" class="btn" data-action="export-json">⬇ JSON 내보내기</button>' +
       '<button type="button" class="btn" data-action="import-json">⬆ 불러오기</button>' +
@@ -3554,7 +3557,7 @@
       '<div class="settings-section"><h3>홈 화면에 추가 (안드로이드)</h3>' +
       '<p>Chrome: 오른쪽 위 ⋮ → <b>홈 화면에 추가</b> → 설치.<br>삼성 인터넷: 아래 메뉴 → <b>페이지 추가</b> → <b>홈 화면</b>.<br>설치하면 주소창 없이 앱처럼 열리고 오프라인에서도 기록을 볼 수 있어요.</p>' +
       '<div class="inline-actions"><button type="button" class="btn primary" data-action="install-app">앱으로 설치</button></div>' +
-      '<p class="tiny">버전 1.7.5 · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
+      '<p class="tiny">버전 ' + APP_VERSION + ' · 저장 위치: ' + (syncStatus === 'live' ? '이 브라우저 localStorage + Firestore(실시간 동기화)' : '이 브라우저 localStorage') + ' (약 ' + bytesToSize((JSON.stringify(state) || '').length) + ')</p></div>';
 
     openModal(modalShell('설정', body, '<button type="button" class="btn primary" data-action="close-modal">닫기</button>', 'wide'));
   }
@@ -5659,8 +5662,8 @@
       try {
         var data = JSON.parse(String(reader.result));
         if (!data || !data.months) throw new Error('가계부 백업 파일이 아닙니다');
-        if (!window.confirm('현재 기록을 백업 파일 내용으로 바꿀까요? (지금 데이터는 사라집니다)')) return;
-        state = C.normalizeState(data);
+        if (!window.confirm('현재 기록을 백업 파일 내용으로 바꿀까요? (지금 데이터는 사라집니다)\nGemini 키·클라우드 연결 정보는 이 기기 값을 그대로 둡니다)')) return;
+        state = C.importState(data, state);
         persist();
         focusOnData();
         closeModal();
@@ -5674,7 +5677,8 @@
   }
 
   function exportJSON() {
-    var payload = JSON.stringify(state, null, 2);
+    /* 내보낸 파일에 Gemini 키·클라우드 API 키는 담지 않습니다(원래 state 는 그대로). */
+    var payload = JSON.stringify(C.exportState(state), null, 2);
     var blob = new Blob([payload], { type: 'application/json' });
     var a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
