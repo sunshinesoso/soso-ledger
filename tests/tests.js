@@ -897,7 +897,7 @@
     eq('빠른 입력: 칩 기본 메모', qRes.tx.memo, '카페·간식');
     eq('빠른 입력: 결제수단', qRes.tx.method, '현금/계좌');
     eq('빠른 입력: source 표시', qRes.tx.source, 'quick');
-    eq('빠른 입력: 음수 금액도 절대값', C.addQuickExpense(qMonth, { amount: -3000 }).tx.amount, 3000);
+    eq('빠른 입력: 음수 금액 그대로 저장', C.addQuickExpense(qMonth, { amount: -3000 }).tx.amount, -3000);
     eq('빠른 입력: 메모 직접 입력이 칩 기본값을 이김',
       C.addQuickExpense(qMonth, { amount: 100, label: '카페·간식', memo: '스타벅스' }).tx.memo, '스타벅스');
     eq('빠른 입력: 합계에 반영', C.monthSummary(qRes.month).variableExpense, 13500);
@@ -2524,6 +2524,40 @@
     }
   }
 
+  /* ================================================================ 지출 음수(-) 금액 테스트 (v1.7.7) */
+  function runNegativeExpenseTests() {
+    var C = root.SosoCore;
+    eq('C.num: 음수 쉼표 문자열 파싱', C.num('-10,000'), -10000);
+    eq('C.won: 음수 포맷', C.won(-10000), '-10,000');
+
+    var m = C.normalizeMonth('2026-12', {
+      txs: [
+        { id: 't1', date: '2026-12-10', type: 'expense', category: '식비', memo: '마트', amount: 30000, method: '신한카드' },
+        { id: 't2', date: '2026-12-11', type: 'expense', category: '식비', memo: '부분취소', amount: -10000, method: '신한카드' },
+        { id: 't3', date: '2026-12-11', type: 'income', category: '기타수입', memo: '수입음수차단', amount: -5000 },
+        { id: 't4', date: '2026-12-12', type: 'transfer', category: '이체', memo: '이체음수차단', amount: -8000, from: 'a1', to: 'a2' }
+      ]
+    });
+    eq('지출 음수 normalizeTx 유지', m.txs[1].amount, -10000);
+    eq('수입 음수 normalizeTx 양수 보정', m.txs[2].amount, 5000);
+    eq('이체 음수 normalizeTx 양수 보정', m.txs[3].amount, 8000);
+
+    var quickRes = C.addQuickExpense(m, { ym: '2026-12', date: '2026-12-16', category: '식비', memo: '환불', amount: -2500, method: '생활비' });
+    eq('빠른 지출 입력 음수 저장', quickRes.tx.amount, -2500);
+
+    var sum = C.monthSummary(quickRes.month);
+    eq('월 지출 합계 음수 차감 반영', sum.variableExpense, 17500);
+    eq('카드 사용액 음수 차감 반영', C.cardUsage(quickRes.month, '신한카드'), 20000);
+
+    var cal = C.calendarMonth(quickRes.month);
+    var d11 = cal.filter(function (d) { return d.day === 11; })[0];
+    eq('캘린더 일자 변동지출 음수 반영', d11.variable, -10000);
+
+    var acc = { id: 'bank1', name: '생활비', kind: 'bank', opening: 100000 };
+    var months = { '2026-12': quickRes.month };
+    eq('통장 잔액 음수 지출 차감(환급 가산)', C.accountBalance(acc, { months: months }), 102500);
+  }
+
   function runAll() {
     try { run(); }
     catch (e) { results.push({ name: '계산 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) }); }
@@ -2558,6 +2592,10 @@
       .then(function () { runExportKeyTests(); })
       .catch(function (e) {
         results.push({ name: 'JSON 내보내기 키 제외 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) });
+      })
+      .then(function () { runNegativeExpenseTests(); })
+      .catch(function (e) {
+        results.push({ name: '지출 음수 금액 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) });
       })
       .then(function () { return summaryOf(); });
   }

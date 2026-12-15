@@ -8,7 +8,7 @@
   var C = window.SosoCore;
   var CL = window.SosoCloud || null;
   /* 설정 화면에 보이는 앱 버전 — sw.js 의 CACHE_NAME 과 함께 올립니다. */
-  var APP_VERSION = '1.7.6';
+  var APP_VERSION = '1.7.7';
   var STORE_KEY = 'soso-ledger:data:v1';
   var UI_KEY = 'soso-ledger:ui:v1';
   /* 동기화 기기 ID·마지막 동기화 시각은 '데이터'가 아니라 기기 정보라 따로 둡니다(클라우드로 나가지 않음) */
@@ -98,11 +98,13 @@
   function calLine(kind, amount) {
     var label = kind === 'income' ? '수입' : kind === 'fixed' ? '고정' : '변동';
     var shortLabel = kind === 'income' ? '수' : kind === 'fixed' ? '고' : '변';
-    var sign = kind === 'income' ? '+' : '-';
+    var signed = kind === 'income' ? amount : -amount;
+    var sign = signed >= 0 ? '+' : '-';
+    var absAmt = Math.abs(signed);
     return '<span class="cal-line ' + kind + '" title="' + label + ' ' + C.wonUnit(amount) + '">' +
       '<span class="cl-lbl">' + label + ' </span><span class="cl-lbl-s">' + shortLabel + ' </span>' +
-      '<span class="cl-full">' + sign + C.won(amount) + '</span>' +
-      '<span class="cl-short">' + sign + compactWon(amount) + '</span></span>';
+      '<span class="cl-full">' + sign + C.won(absAmt) + '</span>' +
+      '<span class="cl-short">' + sign + compactWon(absAmt) + '</span></span>';
   }
 
   var toastTimer = null;
@@ -430,12 +432,14 @@
     var circ = 2 * Math.PI * r;
     var colors = palette();
     var segs = '';
-    if (!items.length || total <= 0) {
+    var posItems = (items || []).filter(function (it) { return it && it.amount > 0; });
+    var posTotal = posItems.reduce(function (s, it) { return s + it.amount; }, 0);
+    if (!posItems.length || posTotal <= 0) {
       segs = '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="none" stroke="var(--surface-3)" stroke-width="' + sw + '"/>';
     } else {
       var offset = 0;
-      items.forEach(function (it, i) {
-        var len = circ * (it.amount / total);
+      posItems.forEach(function (it, i) {
+        var len = circ * (it.amount / posTotal);
         segs += '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="none" stroke="' + colors[i % colors.length] +
           '" stroke-width="' + sw + '" stroke-dasharray="' + Math.max(len - 1.5, 0) + ' ' + (circ - Math.max(len - 1.5, 0)) +
           '" stroke-dashoffset="' + (-offset) + '" transform="rotate(-90 ' + cx + ' ' + cy + ')" stroke-linecap="butt"/>';
@@ -585,7 +589,8 @@
       var isTransfer = r.type === 'transfer';
       var isIncome = r.type === 'income';
       var amt = isTransfer ? C.won(r.amount) + '원'
-        : ((isIncome ? '+' : '-') + C.won(r.amount) + '원');
+        : isIncome ? '+' + C.won(r.amount) + '원'
+        : (r.amount < 0 ? '+' : '-') + C.won(Math.abs(r.amount)) + '원';
       var dateLabel = r.date ? r.date.slice(5).replace('-', '.') : '–';
       var actions = r.kind === 'tx'
         ? '<button type="button" class="btn ghost sm" data-action="edit-tx" data-id="' + esc(r.id) + '" aria-label="수정">✎</button>' +
@@ -613,7 +618,7 @@
         '<td>' + categoryChip(r.category || '기타') + '</td>' +
         '<td class="memo-cell">' + esc(r.memo || '–') + (r.kind === 'fixed' ? '<span class="badge-fixed">고정지출</span>' : '') + instBadge + incomeNote + '</td>' +
         '<td class="tiny muted">' + esc(r.method || '–') + '</td>' +
-        '<td class="num ' + (isIncome ? 'pos' : 'neg') + '">' + amt + '</td>' +
+        '<td class="num ' + (isIncome || (!isTransfer && r.amount < 0) ? 'pos' : 'neg') + '">' + amt + '</td>' +
         '<td class="act-cell">' + actions + '</td>' +
         '</tr>';
     }).join('');
@@ -1739,7 +1744,8 @@
     var months = C.instMonths(q.inst);
     if (months < 2) return '';
     var amount = C.num(q.amount);
-    if (amount <= 0) return '금액을 넣으면 달마다 얼마씩 담기는지 보여 드려요.';
+    if (amount < 0) return '마이너스 금액은 일시불로만 저장돼요.';
+    if (amount === 0) return '금액을 넣으면 달마다 얼마씩 담기는지 보여 드려요.';
     var parts = C.instAmounts(amount, months);
     var today = C.todayStr();
     var bill = C.billingDayFor(state.settings.cardBillingDays, q.method);
@@ -1857,7 +1863,7 @@
       return '<li class="quick-recent-row">' +
         '<span class="qr-cat">' + esc(t.category) + '</span>' +
         '<span class="qr-memo">' + esc(t.memo || '–') + (t.inst ? ' <span class="badge-inst">' + esc(C.instLabel(t.inst)) + '</span>' : '') + '</span>' +
-        '<span class="qr-amt">-' + C.won(t.amount) + '원</span>' +
+        '<span class="qr-amt' + (t.amount < 0 ? ' pos' : '') + '">' + (t.amount < 0 ? '+' : '-') + C.won(Math.abs(t.amount)) + '원</span>' +
         '<button type="button" class="gi-del" data-action="del-tx" data-id="' + esc(t.id) + '" aria-label="' + esc(t.memo || t.category) + ' 삭제">×</button>' +
         '</li>';
     }).join('') : '';
@@ -1886,7 +1892,7 @@
       '</div>' +
 
       '<div class="quick-amount" data-filled="' + (q.amount ? '1' : '0') + '">' +
-      '<input id="quickAmount" class="quick-amount-input" type="text" inputmode="numeric" enterkeyhint="done"' +
+      '<input id="quickAmount" class="quick-amount-input" type="text" inputmode="text" enterkeyhint="done"' +
         ' autocomplete="off" autocorrect="off" spellcheck="false" placeholder="0" value="' + (q.amount ? C.won(q.amount) : '') + '" aria-label="금액">' +
       '<span class="quick-won" aria-hidden="true">원</span>' +
       '</div>' +
@@ -1966,7 +1972,7 @@
   function quickSave() {
     var q = ui.quick;
     var amount = C.num(q.amount);
-    if (amount <= 0) {
+    if (amount === 0) {
       toast('금액을 먼저 입력해 주세요');
       var el = document.getElementById('quickAmount');
       if (el) el.focus({ preventScroll: true });
@@ -1974,7 +1980,7 @@
     }
     var today = C.todayStr();
     var ym = today.slice(0, 7);
-    var months = C.instMonths(q.inst);
+    var months = amount > 0 ? C.instMonths(q.inst) : 1;
     if (months > 1) {
       var preset = quickSaveCategory(q.category);
       var split = addExpenseSplit({
@@ -2363,7 +2369,7 @@
       '<button type="button" data-action="tx-type" data-value="transfer" aria-pressed="' + (type === 'transfer') + '">⇄ 이체</button>' +
       '</div></div>' +
       '<div class="field"><label for="txDate">날짜</label><input id="txDate" type="date" value="' + esc(date) + '"></div>' +
-      '<div class="field"><label for="txAmount">금액</label><input id="txAmount" type="text" inputmode="numeric" value="' + esc(amountVal) + '" placeholder="0"></div>' +
+      '<div class="field"><label for="txAmount">금액</label><input id="txAmount" type="text" inputmode="text" value="' + esc(amountVal) + '" placeholder="0"></div>' +
       transferField +
       savingsField +
       recurringField +
@@ -2498,7 +2504,7 @@
     var type = typeEl ? typeEl.getAttribute('data-value') : 'expense';
     var memo = document.getElementById('txMemo').value.trim();
     var amount = C.num(document.getElementById('txAmount').value);
-    if (amount <= 0) { toast('금액을 입력해 주세요'); return; }
+    if (type === 'expense' ? amount === 0 : amount <= 0) { toast('금액을 입력해 주세요'); return; }
     var m = ensureMonth(date.slice(0, 7));
 
     /* 이체 — 월 지출/수입 합계에는 넣지 않고 계좌 잔액으로만 반영합니다 */
@@ -2609,7 +2615,7 @@
       var toEl = document.getElementById('txToAccount');
       toAcc = toEl ? toEl.value : '';
     }
-    var months = (id || type !== 'expense') ? 1 : txInstMonths();
+    var months = (id || type !== 'expense' || amount < 0) ? 1 : txInstMonths();
     var patch = { date: date, type: type, category: category, memo: memo, amount: amount, method: method, source: 'manual' };
     if (type === 'income' && toAcc) patch.to = toAcc;
 
@@ -5574,10 +5580,12 @@
     /* 결제수단을 고치면 그 카드의 청구일이 바로 미리보기에 반영됩니다 */
     if (el.id === 'txMethod') { updateInstPreview(); return; }
     if (el.id === 'quickAmount') {
+      var neg = /^\s*-/.test(el.value);
       var digits = String(el.value).replace(/[^\d]/g, '').slice(0, 12);
-      var v = C.num(digits);
+      var absV = C.num(digits);
+      var v = neg ? -absV : absV;
       ui.quick.amount = v;
-      var formatted = v ? C.won(v) : '';
+      var formatted = v ? C.won(v) : (neg ? '-' : '');
       if (el.value !== formatted) el.value = formatted;
       var box = el.parentElement;
       if (box) box.dataset.filled = v ? '1' : '0';

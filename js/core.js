@@ -652,7 +652,7 @@
       type: type,
       category: o.category || (type === 'income' ? '기타수입' : (type === 'transfer' ? TRANSFER_CATEGORY : '기타')),
       memo: String(o.memo || ''),
-      amount: Math.abs(num(o.amount)),
+      amount: type === 'expense' ? round(o.amount) : Math.abs(num(o.amount)),
       method: o.method || '',
       source: o.source || 'manual'
     };
@@ -2047,7 +2047,7 @@
       type: 'expense',
       category: explicit || (preset ? preset.category : DEFAULT_EXPENSE_CATEGORY),
       memo: String(o.memo != null && o.memo !== '' ? o.memo : (preset ? preset.memo : '')),
-      amount: Math.abs(num(o.amount)),
+      amount: round(o.amount),
       method: o.method || '',
       source: 'quick'
     };
