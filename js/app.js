@@ -8,7 +8,7 @@
   var C = window.SosoCore;
   var CL = window.SosoCloud || null;
   /* 설정 화면에 보이는 앱 버전 — sw.js 의 CACHE_NAME 과 함께 올립니다. */
-  var APP_VERSION = '1.7.7';
+  var APP_VERSION = '1.8.0';
   var STORE_KEY = 'soso-ledger:data:v1';
   var UI_KEY = 'soso-ledger:ui:v1';
   /* 동기화 기기 ID·마지막 동기화 시각은 '데이터'가 아니라 기기 정보라 따로 둡니다(클라우드로 나가지 않음) */
@@ -664,6 +664,8 @@
     var cb = C.categoryBreakdown(m);
     var total = cb.reduce(function (a, b) { return a + b.amount; }, 0);
     var p = C.parseYM(ui.ym);
+    var lp = C.livingDailyPlan(m, state, C.todayStr());
+    var livingCatsLabel = lp.cfg.categories.length ? lp.cfg.categories.join(' · ') : '설정에서 선택';
     var legend = cb.length ? cb.map(function (c, i) {
       return '<div class="legend-row"><span class="sw" style="background:' + palette()[i % palette().length] + '"></span>' +
         '<span class="nm">' + esc(c.category) + '</span>' +
@@ -674,10 +676,12 @@
       '<section class="grid kpi-grid">',
       kpi('이번 달 수입', C.won(s.totalIncome), '원', '월급 기준'),
       kpi('이번 달 총 지출', C.won(s.totalExpense), '원', '고정 ' + C.won(s.fixedActual) + ' + 변동 ' + C.won(s.variableExpense)),
+      kpi('생활비 지출 합계', C.won(lp.stats.spentTotal), '원', livingCatsLabel + (lp.stats.hasRefund ? ' · 환급 포함' : ''), 'kpi-accent'),
       kpi(p.month + '월 고정지출 비중', pctText(s.fixedRatio), '', '월급 ' + C.won(s.salary) + ' · 남은 ' + C.won(s.remaining), s.fixedRatio >= 100 ? 'kpi-danger' : ''),
       kpi('저축·도약계좌', C.won(s.saving), '원', '저축 + 청년도약계좌' +
         (s.savingTransfer > 0 ? ' · 이체 ' + C.won(s.savingTransfer) + '원 포함' : ''), 'kpi-accent'),
       '</section>',
+      renderLivingBudgetCard(m, lp),
       (s.transferTotal > 0
         ? '<div class="transfer-strip"><span class="tname">⇄ 이번 달 이체 ' + C.won(s.transferTotal) + '원</span>' +
           '<span class="tiny muted">지출·수입 합계에는 들어가지 않고, 보내는 곳(-)·받는 곳(+) 계좌 잔액에만 반영돼요.</span></div>'
@@ -1037,11 +1041,69 @@
     ].join('');
   }
 
+  /* ---------------------------------------------------------------- 생활비 일일 예산 카드 (v1.8.0) */
+  function renderLivingBudgetCard(m, lp) {
+    var cfg = lp.cfg;
+    var today = C.todayStr();
+    var p = C.parseYM(ui.ym);
+    var isCurMonth = ui.ym === today.slice(0, 7);
+    var dt = new Date();
+    var wnames = ['일', '월', '화', '수', '목', '금', '토'];
+    var todayLabel = isCurMonth
+      ? ('오늘(' + wnames[dt.getDay()] + ' · ' + (lp.todayWeighted ? (C.isKoreanHoliday(today) && cfg.useHolidays ? '공휴일' : '주말') : '평일') + ') 남은 금액')
+      : (p.month + '월 평일 하루 예산');
+    var poolLabel = lp.mode === 'balance'
+      ? ((lp.bank ? esc(lp.bank.name) : '생활비 통장') + ' 남은 돈 <b>' + C.won(lp.remainingPool) + '원</b>')
+      : ('예산 <b>' + C.won(cfg.monthlyBudget) + '원</b> 중 <b>' + C.won(lp.remainingPool) + '원</b> 남음');
+    var pct = lp.initialPool > 0 ? Math.max(0, Math.min(100, (lp.stats.spentTotal / lp.initialPool) * 100)) : 0;
+    var delta = lp.todayDeltaVsBase;
+    var deltaTxt = delta > 0
+      ? ('▲ 기준보다 +' + C.won(delta) + '원 여유')
+      : (delta < 0 ? ('▼ 기준보다 ' + C.won(delta) + '원 줄어듦') : '기준 예산과 같아요');
+    var pills = cfg.categories.map(function (c) {
+      var amt = lp.stats.byCategory[c] || 0;
+      return '<span class="lb-pill">✓ ' + esc(c) + ' ' + C.won(amt) + '원' + (amt < 0 ? ' (환급)' : '') + '</span>';
+    }).join('');
+    var bankAvail = lp.bankBalance !== null;
+    var balText = bankAvail ? (C.won(lp.bankBalance) + '원') : '통장 미연결';
+
+    return '<section class="card living-card">' +
+      '<div class="living-head">' +
+        '<div class="living-title-wrap"><h2>생활비 일일 예산</h2>' +
+          '<span class="lb-badge">' + (cfg.useHolidays ? '주말·공휴일 ' : '주말 ') + cfg.weekendMultiplier + '배</span>' +
+        '</div>' +
+        '<button type="button" class="btn ghost sm" data-action="open-living-budget">⚙ 예산·카테고리 설정</button>' +
+      '</div>' +
+      '<div class="lb-mode-bar" role="tablist" aria-label="계산 기준">' +
+        '<button type="button" class="lb-mode-btn' + (lp.mode === 'balance' ? ' on' : '') + '" data-action="living-mode" data-mode="balance"' + (!bankAvail ? ' title="생활비 통장이 없으면 예산 기준으로 계산돼요"' : '') + '>통장 잔액 기준 (' + balText + ')</button>' +
+        '<button type="button" class="lb-mode-btn' + (lp.mode === 'budget' ? ' on' : '') + '" data-action="living-mode" data-mode="budget">월 예산 기준 (' + C.won(cfg.monthlyBudget) + '원)</button>' +
+      '</div>' +
+      '<div class="lb-nums"><span>' + poolLabel + '</span><span class="muted">남은 가중일수 ' + (Math.round(lp.remWeight * 10) / 10) + '일</span></div>' +
+      '<div class="lb-bar-wrap"><div class="lb-bar" style="width:' + Math.round(pct) + '%"></div></div>' +
+      '<div class="lb-daily-grid">' +
+        '<div class="lb-box today">' +
+          '<div class="lb-dl">' + todayLabel + '</div>' +
+          '<div class="lb-dv' + (lp.todayRemaining < 0 ? ' over' : '') + '">' + C.won(isCurMonth ? lp.todayRemaining : lp.weekdayBudget) + '원</div>' +
+          '<div class="lb-ds">' + (isCurMonth ? ('오늘 예산 ' + C.won(lp.todayBudget) + '원 - 오늘 지출 ' + C.won(lp.todaySpent) + '원') : ('주말 ' + C.won(lp.weekendBudget) + '원')) + '</div>' +
+          (isCurMonth ? '<div class="lb-delta ' + (delta >= 0 ? 'pos' : 'neg') + '">' + deltaTxt + '</div>' : '') +
+        '</div>' +
+        '<div class="lb-box">' +
+          '<div class="lb-dl">' + (lp.todayWeighted ? '평일 하루 예산 (1.0배)' : (cfg.useHolidays ? '주말·공휴일 하루 예산 (' + cfg.weekendMultiplier + '배)' : '주말 하루 예산 (' + cfg.weekendMultiplier + '배)')) + '</div>' +
+          '<div class="lb-dv">' + C.won(lp.todayWeighted ? lp.weekdayBudget : lp.weekendBudget) + '원</div>' +
+          '<div class="lb-ds">' + (cfg.useHolidays ? '토·일 및 공휴일(12/25 등) 배수 적용' : '토·일만 배수 적용') + '</div>' +
+          '<div class="lb-ds muted">원래 기준 평일 ' + C.won(lp.baseWeekdayBudget) + '원 · 주말 ' + C.won(lp.baseWeekendBudget) + '원</div>' +
+        '</div>' +
+      '</div>' +
+      (pills ? '<div class="lb-pills">' + pills + '</div>' : '<div class="tiny muted" style="margin-top:8px">포함할 생활비 카테고리를 설정에서 선택해 주세요.</div>') +
+    '</section>';
+  }
+
   /* ================================================================ 캘린더 */
   function viewCalendar() {
     var m = ensureMonth(ui.ym);
     var today = C.todayStr();
     var days = C.calendarMonth(m, { today: today });
+    var lp = C.livingDailyPlan(m, state, today);
     var p = C.parseYM(ui.ym);
     var firstWeekday = C.weekdayOf(ui.ym, 1);
     var prevYM = C.addMonths(ui.ym, -1);
@@ -1062,32 +1124,57 @@
       if (d.weekday === 0) cls += ' sun';
       if (d.weekday === 6) cls += ' sat';
       if (d.date === today) cls += ' today';
+      var ld = lp.days[d.day];
       var lines = '';
+      if (ld) {
+        lines += '<span class="cal-bgt' + (ld.weighted ? ' wknd' : '') + '">예 ' + compactWon(ld.budget) + '</span>';
+        if (ld.spent !== 0) {
+          lines += '<span class="cal-spent">쓴 ' + compactWon(ld.spent) + '</span>';
+        } else if (ld.isPast || ld.isToday) {
+          lines += '<span class="cal-spent muted">쓴 0</span>';
+        }
+        if (ld.isToday) {
+          lines += '<span class="cal-diff ' + (ld.diff >= 0 ? 'pos' : 'neg') + '">' + (ld.diff >= 0 ? '남 ' + compactWon(ld.diff) : '-' + compactWon(-ld.diff)) + '</span>';
+        } else if (ld.isPast) {
+          lines += '<span class="cal-diff ' + (ld.diff >= 0 ? 'pos' : 'neg') + '">' + (ld.diff >= 0 ? '+' + compactWon(ld.diff) : '-' + compactWon(-ld.diff)) + '</span>';
+        }
+      }
       if (d.income) lines += calLine('income', d.income);
       if (d.fixed) lines += calLine('fixed', d.fixed);
-      if (d.variable) lines += calLine('variable', d.variable);
-      if (d.noSpend) lines += '<span class="no-spend"><span class="cl-full">무지출 Day</span><span class="cl-short">무지출</span></span>';
       cells.push('<button type="button" class="' + cls + '" data-action="open-day" data-date="' + d.date + '">' +
-        '<span class="dnum">' + d.day + '</span>' + lines + '</button>');
+        '<span class="dnum">' + d.day + (ld && ld.holiday ? '<em class="cal-hol">공</em>' : '') + '</span>' + lines + '</button>');
     });
     for (var j = cells.length; j < totalCells; j++) {
       var nd = j - (firstWeekday + days.length) + 1;
       cells.push('<button type="button" class="cal-cell other" data-action="jump-day" data-ym="' + nextYM + '" data-day="' + nd + '"><span class="dnum">' + C.parseYM(nextYM).month + '.' + nd + '</span></button>');
     }
 
+    var isMobile = typeof window !== 'undefined' && window.innerWidth <= 680;
+    var weeklyOnly = isMobile && !ui.calExpanded;
+    var displayCells = cells;
+    if (weeklyOnly) {
+      var targetIdx = -1;
+      var curDayNum = ui.ym === today.slice(0, 7) ? Number(today.slice(8, 10)) : 1;
+      targetIdx = firstWeekday + curDayNum - 1;
+      var weekStart = Math.floor(targetIdx / 7) * 7;
+      displayCells = cells.slice(weekStart, weekStart + 7);
+    }
+
     var noSpendList = C.noSpendDays(m, { today: today });
     return '<section class="card">' +
-      '<div class="card-head"><h2>' + p.year + '년 ' + p.month + '월 캘린더</h2>' +
-      '<span class="hint">날짜를 누르면 그날 내역을 확인·추가합니다</span></div>' +
+      '<div class="card-head"><div><h2>' + p.year + '년 ' + p.month + '월 캘린더' + (weeklyOnly ? ' · 이번 주' : '') + '</h2>' +
+      '<span class="hint">쓴 돈은 \'쓴 O.O만\', 예산 차이는 초록(+)·빨강(-)으로 표시돼요</span></div>' +
+      (isMobile ? '<button type="button" class="btn ghost sm" data-action="cal-toggle-expand">' + (ui.calExpanded ? '이번 주만 보기 ▲' : '월 전체 펼치기 ▼') + '</button>' : '') +
+      '</div>' +
       '<div class="tiny muted" style="margin-bottom:8px">이번 달 무지출 Day <b>' + noSpendList.length + '일</b>' +
       (noSpendList.length ? ' · ' + noSpendList.join(', ') + '일' : '') + '</div>' +
       '<div class="cal-head">' + head + '</div>' +
-      '<div class="cal-grid">' + cells.join('') + '</div>' +
+      '<div class="cal-grid' + (weeklyOnly ? ' weekly' : '') + '">' + displayCells.join('') + '</div>' +
       '<div class="cal-legend" style="margin-top:10px">' +
       '<span><i style="background:var(--primary)"></i>수입</span>' +
       '<span><i style="background:#2f6f9e"></i>고정지출</span>' +
-      '<span><i style="background:#b96a12"></i>변동지출</span>' +
-      '<span><i style="background:var(--primary-soft-2)"></i>무지출 Day (지출 0원)</span>' +
+      '<span><i style="background:#238a55"></i>예산 여유(+)</span>' +
+      '<span><i style="background:#d14343"></i>예산 초과(-)</span>' +
       '</div></section>';
   }
 
@@ -3512,6 +3599,37 @@
   }
 
   /* ---------------------------------------------------------------- 설정 */
+  function openLivingBudgetModal() {
+    var cfg = C.normalizeLivingBudget(state.settings && state.settings.livingBudget);
+    var banks = (state.accounts || []).filter(function (a) { return a && a.kind !== 'card'; });
+    var bankOpts = '<option value="">자동 (이름에 \'생활비\' 포함 통장)</option>' + banks.map(function (b) {
+      return '<option value="' + esc(b.id) + '"' + (cfg.bankAccountId === b.id ? ' selected' : '') + '>' + esc(b.name) + '</option>';
+    }).join('');
+    var cats = expenseCategories();
+    var catChecks = cats.map(function (c) {
+      var chk = cfg.categories.indexOf(c) >= 0 ? ' checked' : '';
+      return '<label class="lb-cat-chk"><input type="checkbox" name="lbCat" value="' + esc(c) + '"' + chk + '> <span>' + esc(c) + '</span></label>';
+    }).join('');
+    var body = '<div class="form-grid">' +
+      '<div class="field"><label>계산 기준</label>' +
+        '<select id="lbMode"><option value="balance"' + (cfg.mode === 'balance' ? ' selected' : '') + '>통장 잔액 기준 (추천)</option>' +
+        '<option value="budget"' + (cfg.mode === 'budget' ? ' selected' : '') + '>월 예산 기준</option></select></div>' +
+      '<div class="field"><label>연결할 생활비 통장</label>' +
+        '<select id="lbBank">' + bankOpts + '</select></div>' +
+      '<div class="field"><label>월 생활비 예산 (원)</label>' +
+        '<input id="lbMonthlyBudget" type="number" inputmode="numeric" value="' + cfg.monthlyBudget + '"></div>' +
+      '<div class="field"><label>주말 배수 (평일 1.0 대비)</label>' +
+        '<input id="lbMult" type="number" step="0.1" min="1" max="5" value="' + cfg.weekendMultiplier + '"></div>' +
+      '<div class="field full"><label class="chk-line"><input type="checkbox" id="lbHolidays"' + (cfg.useHolidays ? ' checked' : '') + '> <span>공휴일(12/25 등)에도 주말 배수 적용</span></label></div>' +
+      '<div class="field full"><label>생활비에 포함할 카테고리</label>' +
+        '<div class="lb-cat-grid">' + catChecks + '</div>' +
+        '<div class="tiny muted" style="margin-top:6px">경조사·교육·자녀·차량·용돈 등은 체크하지 않으면 생활비 합계·일일 예산에서 빠집니다.</div></div>' +
+      '</div>';
+    var footer = '<button type="button" class="btn ghost" data-action="close-modal">취소</button>' +
+      '<button type="button" class="btn primary" data-action="save-living-budget">저장</button>';
+    openModal(modalShell('생활비 일일 예산 설정', body, footer, 'narrow'));
+  }
+
   function openSettings() {
     var s = state.settings;
     var body =
@@ -4840,6 +4958,29 @@
 
       case 'open-settings': openSettings(); break;
       case 'close-modal': closeModal(); break;
+      case 'living-mode': {
+        var mode = el.getAttribute('data-mode') === 'budget' ? 'budget' : 'balance';
+        state.settings.livingBudget = C.normalizeLivingBudget(Object.assign({}, state.settings.livingBudget || {}, { mode: mode }));
+        persist(); render();
+        break;
+      }
+      case 'open-living-budget': openLivingBudgetModal(); break;
+      case 'save-living-budget': {
+        var cats = [];
+        document.querySelectorAll('input[name="lbCat"]:checked').forEach(function (cb) { cats.push(cb.value); });
+        state.settings.livingBudget = C.normalizeLivingBudget({
+          mode: (document.getElementById('lbMode') || {}).value,
+          bankAccountId: (document.getElementById('lbBank') || {}).value,
+          monthlyBudget: Number((document.getElementById('lbMonthlyBudget') || {}).value || 0),
+          weekendMultiplier: Number((document.getElementById('lbMult') || {}).value || 1.5),
+          useHolidays: !!(document.getElementById('lbHolidays') || {}).checked,
+          categories: cats
+        });
+        persist(); closeModal(); render();
+        U.toast('생활비 예산 설정을 저장했어요');
+        break;
+      }
+      case 'cal-toggle-expand': ui.calExpanded = !ui.calExpanded; render(); break;
 
       /* 카드별 청구일 — 카드 추가·삭제 */
       case 'add-billing-card': {

@@ -446,6 +446,11 @@
        사용자가 카테고리를 추가·삭제하면 그때부터 값이 달라져 정상적으로 다른 기록이 됩니다. */
     settings.expenseCategories = normalizedCategoryList(settings.expenseCategories, defaultCategories('expense'));
     settings.incomeCategories = normalizedCategoryList(settings.incomeCategories, defaultCategories('income'));
+    var lbRaw = settings.livingBudget;
+    delete settings.livingBudget;
+    if (core && core.normalizeLivingBudget) {
+      settings.livingBudget = core.normalizeLivingBudget(lbRaw);
+    }
     /* 앱 잠금이 없던 시절(v1.6.3 이전)에 올린 클라우드 기록도 ‘잠금은 꺼짐’으로 보고
        같은 내용인지 비교합니다 — 잠금을 추가했다는 이유로 다르다고 판단하지 않도록. */
     var lock = settings.lock || {};

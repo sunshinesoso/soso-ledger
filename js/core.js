@@ -593,6 +593,37 @@
     };
   }
 
+  var DEFAULT_LIVING_CATEGORIES = ['식비', '생필품', '의료', '의류·미용'];
+
+  function defaultLivingBudget() {
+    return {
+      mode: 'balance',
+      monthlyBudget: 1000000,
+      weekendMultiplier: 1.5,
+      useHolidays: true,
+      bankAccountId: '',
+      categories: DEFAULT_LIVING_CATEGORIES.slice()
+    };
+  }
+
+  function normalizeLivingBudget(raw) {
+    var def = defaultLivingBudget();
+    var o = (raw && typeof raw === 'object') ? raw : {};
+    var cats = Array.isArray(o.categories)
+      ? o.categories.map(normalizeCategoryName).filter(function (c, i, arr) { return c && arr.indexOf(c) === i; })
+      : def.categories.slice();
+    var mult = num(o.weekendMultiplier);
+    if (!(mult >= 1 && mult <= 5)) mult = def.weekendMultiplier;
+    return {
+      mode: o.mode === 'budget' ? 'budget' : 'balance',
+      monthlyBudget: o.monthlyBudget != null ? Math.max(0, num(o.monthlyBudget)) : def.monthlyBudget,
+      weekendMultiplier: Math.round(mult * 100) / 100,
+      useHolidays: o.useHolidays !== false,
+      bankAccountId: String(o.bankAccountId || ''),
+      categories: cats
+    };
+  }
+
   function defaultSettings() {
     return {
       geminiKey: '',
@@ -608,6 +639,7 @@
          저장된 값이 없던 예전 기록은 이 기본 목록(구독 포함)을 씁니다. */
       expenseCategories: defaultExpenseCategories(),
       incomeCategories: defaultIncomeCategories(),
+      livingBudget: defaultLivingBudget(),
       /* 앱 잠금 — 4자리 숫자. 화면에 그대로 남기지 않도록 해시만 보관합니다. */
       lock: { enabled: false, pinHash: '', setAt: 0 },
       cloud: defaultCloud()
@@ -1091,6 +1123,7 @@
        없던 예전 기록만 기본 목록으로 채웁니다. */
     out.settings.expenseCategories = normalizeCategoryList(out.settings.expenseCategories, EXPENSE_CATEGORIES, DEFAULT_EXPENSE_CATEGORY);
     out.settings.incomeCategories = normalizeCategoryList(out.settings.incomeCategories, INCOME_CATEGORIES, DEFAULT_INCOME_CATEGORY);
+    out.settings.livingBudget = normalizeLivingBudget(s.settings && s.settings.livingBudget);
     var lk = out.settings.lock || {};
     out.settings.lock = {
       enabled: !!lk.enabled && !!lk.pinHash,
@@ -1317,6 +1350,198 @@
     return Object.keys(map).map(function (k) {
       return { category: k, amount: map[k], pct: total > 0 ? (map[k] / total) * 100 : 0 };
     }).sort(function (a, b) { return b.amount - a.amount; });
+  }
+
+  /* ---------------------------------------------------------------- 생활비 일일 예산 (v1.8.0) */
+  var KR_FIXED_HOLIDAYS = {
+    '01-01': '신정', '03-01': '삼일절', '05-05': '어린이날', '06-06': '현충일',
+    '08-15': '광복절', '10-03': '개천절', '10-09': '한글날', '12-25': '성탄절'
+  };
+  var KR_LUNAR_HOLIDAYS = {
+    '2025-01-28': '설날', '2025-01-29': '설날', '2025-01-30': '설날', '2025-03-03': '대체공휴일',
+    '2025-05-05': '부처님오신날', '2025-05-06': '대체공휴일', '2025-10-05': '추석',
+    '2025-10-06': '추석', '2025-10-07': '추석', '2025-10-08': '대체공휴일',
+    '2026-02-16': '설날', '2026-02-17': '설날', '2026-02-18': '설날', '2026-03-02': '대체공휴일',
+    '2026-05-24': '부처님오신날', '2026-05-25': '대체공휴일', '2026-08-17': '대체공휴일',
+    '2026-09-24': '추석', '2026-09-25': '추석', '2026-09-26': '추석', '2026-10-05': '대체공휴일',
+    '2027-02-06': '설날', '2027-02-07': '설날', '2027-02-08': '설날', '2027-02-09': '대체공휴일',
+    '2027-05-13': '부처님오신날', '2027-09-14': '추석', '2027-09-15': '추석', '2027-09-16': '추석'
+  };
+
+  function isKoreanHoliday(date) {
+    var ds = String(date || '').slice(0, 10);
+    if (!ds) return false;
+    return !!(KR_FIXED_HOLIDAYS[ds.slice(5)] || KR_LUNAR_HOLIDAYS[ds]);
+  }
+
+  function isWeightedDay(date, cfg) {
+    var ds = String(date || '').slice(0, 10);
+    if (!ds) return false;
+    var p = ds.split('-');
+    var dt = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+    var wd = dt.getDay();
+    if (wd === 0 || wd === 6) return true;
+    return (cfg && cfg.useHolidays !== false) && isKoreanHoliday(ds);
+  }
+
+  function findLivingBank(accounts, cfg) {
+    var list = Array.isArray(accounts) ? accounts : [];
+    var banks = list.filter(function (a) { return a && a.kind !== 'card'; });
+    if (cfg && cfg.bankAccountId) {
+      for (var i = 0; i < banks.length; i++) {
+        if (banks[i].id === cfg.bankAccountId) return banks[i];
+      }
+    }
+    for (var j = 0; j < banks.length; j++) {
+      if (/생활비/.test(String(banks[j].name || ''))) return banks[j];
+    }
+    return null;
+  }
+
+  function livingExpenseStats(month, cfg, today) {
+    var m = month || {};
+    var c = normalizeLivingBudget(cfg);
+    var catSet = {};
+    c.categories.forEach(function (k) { catSet[k] = true; });
+    var td = today || todayStr();
+    var byCategory = {};
+    c.categories.forEach(function (k) { byCategory[k] = 0; });
+    var byDay = {};
+    var spentTotal = 0, spentBeforeToday = 0, spentToday = 0, spentFromToday = 0;
+    var hasRefund = false;
+
+    (m.txs || []).forEach(function (t) {
+      if (!t || t.type !== 'expense') return;
+      var cat = t.category || '기타';
+      if (!catSet[cat]) return;
+      var amt = num(t.amount);
+      if (amt < 0) hasRefund = true;
+      byCategory[cat] = (byCategory[cat] || 0) + amt;
+      spentTotal += amt;
+      var dStr = String(t.date || '').slice(0, 10);
+      var dNum = Number(dStr.slice(8, 10));
+      if (dNum >= 1) byDay[dNum] = (byDay[dNum] || 0) + amt;
+      if (dStr) {
+        if (dStr < td) spentBeforeToday += amt;
+        else {
+          spentFromToday += amt;
+          if (dStr === td) spentToday += amt;
+        }
+      }
+    });
+
+    return {
+      categories: c.categories,
+      byCategory: byCategory,
+      byDay: byDay,
+      spentTotal: spentTotal,
+      spentBeforeToday: spentBeforeToday,
+      spentToday: spentToday,
+      spentFromToday: spentFromToday,
+      hasRefund: hasRefund
+    };
+  }
+
+  function livingDailyPlan(month, state, today) {
+    var m = month || {};
+    var st = (state && typeof state === 'object') ? state : {};
+    var cfg = normalizeLivingBudget(st.settings && st.settings.livingBudget);
+    var ym = m.ym || todayStr().slice(0, 7);
+    var td = today || todayStr();
+    var tdYM = td.slice(0, 7);
+    var totalDays = daysInMonth(ym);
+    var mult = cfg.weekendMultiplier || 1.5;
+
+    var stats = livingExpenseStats(m, cfg, td);
+    var bank = findLivingBank(st.accounts, cfg);
+    var bankBalance = bank ? accountBalance(bank, { months: st.months, accounts: st.accounts }) : null;
+    var effectiveMode = (cfg.mode === 'balance' && bankBalance !== null) ? 'balance' : 'budget';
+
+    var dayWeights = [];
+    var totalMonthWeight = 0;
+    for (var d = 1; d <= totalDays; d++) {
+      var ds = dateStr(ym, d);
+      var w = isWeightedDay(ds, cfg) ? mult : 1;
+      dayWeights[d] = { date: ds, weight: w, weighted: w > 1, holiday: isKoreanHoliday(ds) };
+      totalMonthWeight += w;
+    }
+
+    var currentDay = ym === tdYM ? Number(td.slice(8, 10)) : (ym < tdYM ? totalDays + 1 : 1);
+    var remainingPool = effectiveMode === 'balance' ? bankBalance : (cfg.monthlyBudget - stats.spentTotal);
+    var initialPool = effectiveMode === 'balance'
+      ? (bankBalance + stats.spentTotal)
+      : cfg.monthlyBudget;
+    var poolAtTodayStart = ym === tdYM
+      ? (remainingPool + stats.spentToday)
+      : (ym > tdYM ? initialPool : 0);
+
+    var remWeight = 0;
+    for (var rd = Math.max(1, currentDay); rd <= totalDays; rd++) remWeight += dayWeights[rd].weight;
+
+    var baseUnit = totalMonthWeight > 0 ? (initialPool / totalMonthWeight) : 0;
+    var todayUnit = remWeight > 0 ? (poolAtTodayStart / remWeight) : 0;
+    var todayInfo = (currentDay >= 1 && currentDay <= totalDays) ? dayWeights[currentDay] : { weight: 1, weighted: false };
+    var todayBudget = Math.round(todayUnit * todayInfo.weight);
+    var todayRemaining = todayBudget - stats.spentToday;
+    var baseTodayBudget = Math.round(baseUnit * todayInfo.weight);
+
+    /* 달력 각 날짜별 예산·실지출 계산 */
+    var days = {};
+    var simPool = initialPool;
+    var simRemWeight = totalMonthWeight;
+    for (var i = 1; i <= totalDays; i++) {
+      var dw = dayWeights[i];
+      var spent = stats.byDay[i] || 0;
+      var dayBudget;
+      if (ym === tdYM && i >= currentDay) {
+        dayBudget = Math.round(todayUnit * dw.weight);
+      } else if (ym > tdYM) {
+        dayBudget = Math.round(baseUnit * dw.weight);
+      } else {
+        var u = simRemWeight > 0 ? (simPool / simRemWeight) : 0;
+        dayBudget = Math.round(u * dw.weight);
+        simPool -= spent;
+        simRemWeight -= dw.weight;
+      }
+      var isPast = ym < tdYM || (ym === tdYM && i < currentDay);
+      var isToday = ym === tdYM && i === currentDay;
+      days[i] = {
+        day: i,
+        date: dw.date,
+        weighted: dw.weighted,
+        holiday: dw.holiday,
+        budget: dayBudget,
+        spent: spent,
+        diff: dayBudget - spent,
+        isPast: isPast,
+        isToday: isToday,
+        isFuture: !isPast && !isToday
+      };
+    }
+
+    return {
+      cfg: cfg,
+      mode: effectiveMode,
+      requestedMode: cfg.mode,
+      bank: bank,
+      bankBalance: bankBalance,
+      initialPool: initialPool,
+      remainingPool: remainingPool,
+      poolAtTodayStart: poolAtTodayStart,
+      stats: stats,
+      totalMonthWeight: totalMonthWeight,
+      remWeight: remWeight,
+      baseWeekdayBudget: Math.round(baseUnit),
+      baseWeekendBudget: Math.round(baseUnit * mult),
+      weekdayBudget: Math.round(todayUnit),
+      weekendBudget: Math.round(todayUnit * mult),
+      todayWeighted: todayInfo.weighted,
+      todayBudget: todayBudget,
+      todaySpent: stats.spentToday,
+      todayRemaining: todayRemaining,
+      todayDeltaVsBase: todayBudget - baseTodayBudget,
+      days: days
+    };
   }
 
   /* ---------------------------------------------------------------- 캘린더 */
@@ -2605,6 +2830,14 @@
     emptyCardGroups: emptyCardGroups,
     clearDataKeepCards: clearDataKeepCards,
     resetKeepFixedExpected: resetKeepFixedExpected,
+    DEFAULT_LIVING_CATEGORIES: DEFAULT_LIVING_CATEGORIES,
+    defaultLivingBudget: defaultLivingBudget,
+    normalizeLivingBudget: normalizeLivingBudget,
+    isKoreanHoliday: isKoreanHoliday,
+    isWeightedDay: isWeightedDay,
+    findLivingBank: findLivingBank,
+    livingExpenseStats: livingExpenseStats,
+    livingDailyPlan: livingDailyPlan,
     sampleState: sampleState
   };
   return API;

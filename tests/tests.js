@@ -2558,6 +2558,43 @@
     eq('통장 잔액 음수 지출 차감(환급 가산)', C.accountBalance(acc, { months: months }), 102500);
   }
 
+  function runLivingBudgetTests() {
+    var C = root.SosoCore;
+    var def = C.defaultLivingBudget();
+    eq('생활비 기본 모드 balance', def.mode, 'balance');
+    eq('생활비 기본 배수 1.5', def.weekendMultiplier, 1.5);
+    eq('생활비 기본 카테고리 4개', def.categories.join(','), '식비,생필품,의료,의류·미용');
+    ok('성탄절 공휴일 판정', C.isKoreanHoliday('2026-12-25'));
+    ok('평일 12/25 공휴일 가중치 ON', C.isWeightedDay('2026-12-25', { useHolidays: true }));
+    ok('평일 12/25 공휴일 가중치 OFF', !C.isWeightedDay('2026-12-25', { useHolidays: false }));
+
+    var st = C.normalizeState({
+      settings: { livingBudget: { mode: 'budget', monthlyBudget: 1000000, useHolidays: true } },
+      accounts: [{ id: 'b1', name: '생활비 통장', kind: 'bank', opening: 437862, entries: [] }],
+      months: {
+        '2026-12': {
+          ym: '2026-12',
+          txs: [
+            { id: 't1', type: 'expense', date: '2026-12-10', category: '식비', amount: 100000, method: '국민카드' },
+            { id: 't2', type: 'expense', date: '2026-12-10', category: '교육', amount: 200000, method: '국민카드' },
+            { id: 't3', type: 'expense', date: '2026-12-16', category: '생필품', amount: 10000, method: '국민카드' }
+          ]
+        }
+      }
+    });
+    var planBudget = C.livingDailyPlan(st.months['2026-12'], st, '2026-12-16');
+    eq('생활비 합계: 교육 제외(식비+생필품)', planBudget.stats.spentTotal, 110000);
+    eq('생활비 오늘 지출', planBudget.todaySpent, 10000);
+    eq('생활비 예산 기준 남은 돈', planBudget.remainingPool, 890000);
+    eq('생활비 오늘 남은 금액 = 오늘 예산 - 오늘 지출', planBudget.todayRemaining, planBudget.todayBudget - 10000);
+    ok('주말 예산이 평일보다 1.5배 큼', planBudget.weekendBudget > planBudget.weekdayBudget);
+
+    st.settings.livingBudget.mode = 'balance';
+    var planBal = C.livingDailyPlan(st.months['2026-12'], st, '2026-12-16');
+    eq('통장 잔액 기준 남은 돈 = 437,862', planBal.remainingPool, 437862);
+    eq('통장 잔액 기준 모드', planBal.mode, 'balance');
+  }
+
   function runAll() {
     try { run(); }
     catch (e) { results.push({ name: '계산 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) }); }
@@ -2596,6 +2633,10 @@
       .then(function () { runNegativeExpenseTests(); })
       .catch(function (e) {
         results.push({ name: '지출 음수 금액 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) });
+      })
+      .then(function () { runLivingBudgetTests(); })
+      .catch(function (e) {
+        results.push({ name: '생활비 일일 예산 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) });
       })
       .then(function () { return summaryOf(); });
   }

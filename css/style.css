@@ -2383,3 +2383,45 @@ body.is-dragging * { cursor: grabbing !important; }
   .rt-item { grid-template-columns: 26px minmax(0, 1fr); }
   .rt-actions { grid-column: 2; justify-content: flex-start; margin-top: 2px; }
 }
+
+/* ---------------- 생활비 일일 예산 & 캘린더 주간 보기 (v1.8.0) ---------------- */
+.living-card { margin-bottom: 14px; }
+.living-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.living-title-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.living-title-wrap h2 { margin: 0; font-size: 16px; }
+.lb-badge { font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px; background: var(--primary-soft); color: var(--primary-strong, var(--primary)); }
+.lb-mode-bar { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 4px; border-radius: 12px; background: var(--bg-soft, #f6f4f8); border: 1px solid var(--line); margin-bottom: 10px; }
+.lb-mode-btn { border: 0; background: transparent; padding: 8px 10px; border-radius: 9px; font-size: 12.5px; font-weight: 700; color: var(--muted); cursor: pointer; }
+.lb-mode-btn.on { background: var(--card); color: var(--primary); box-shadow: 0 1px 4px rgba(0,0,0,.06); }
+.lb-nums { display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; margin-bottom: 6px; gap: 8px; flex-wrap: wrap; }
+.lb-bar-wrap { height: 8px; border-radius: 999px; background: var(--bg-soft, #efeaf3); overflow: hidden; margin-bottom: 12px; }
+.lb-bar { height: 100%; border-radius: 999px; background: var(--primary); transition: width .25s ease; }
+.lb-daily-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.lb-box { background: var(--bg-soft, #faf8fc); border: 1px solid var(--line); border-radius: 14px; padding: 11px 12px; }
+.lb-box.today { background: var(--primary-soft); border-color: var(--primary-soft-2, var(--line)); }
+.lb-dl { font-size: 11.5px; font-weight: 700; color: var(--muted); margin-bottom: 3px; }
+.lb-dv { font-size: 20px; font-weight: 900; color: var(--ink); line-height: 1.2; }
+.lb-box.today .lb-dv { color: var(--primary); }
+.lb-dv.over { color: #d14343 !important; }
+.lb-ds { font-size: 11.5px; color: var(--ink); margin-top: 4px; }
+.lb-delta { font-size: 11.5px; font-weight: 700; margin-top: 3px; }
+.lb-delta.pos { color: #238a55; }
+.lb-delta.neg { color: #d14343; }
+.lb-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.lb-pill { font-size: 11.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px; background: var(--bg-soft, #f3eff8); color: var(--ink); border: 1px solid var(--line); }
+.lb-cat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 6px; margin-top: 6px; }
+.lb-cat-chk { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 9px; font-size: 12.5px; cursor: pointer; }
+.chk-line { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.cal-bgt { display: block; font-size: 10.5px; font-weight: 700; color: #6b5096; line-height: 1.25; }
+.cal-bgt.wknd { color: var(--primary); }
+.cal-spent { display: block; font-size: 10.5px; color: var(--ink); line-height: 1.25; }
+.cal-diff { display: block; font-size: 10.5px; font-weight: 800; line-height: 1.25; }
+.cal-diff.pos { color: #238a55; }
+.cal-diff.neg { color: #d14343; }
+.cal-hol { font-style: normal; font-size: 9px; padding: 0 3px; border-radius: 4px; background: #ffe4ee; color: #c83e72; margin-left: 3px; vertical-align: middle; }
+.cal-grid.weekly .cal-cell { min-height: 108px; padding: 8px 5px; }
+.cal-grid.weekly .cal-bgt, .cal-grid.weekly .cal-spent, .cal-grid.weekly .cal-diff { font-size: 11.5px; }
+@media (max-width: 620px) {
+  .lb-daily-grid { grid-template-columns: 1fr; }
+  .lb-mode-btn { font-size: 11.5px; padding: 7px 6px; }
+}
