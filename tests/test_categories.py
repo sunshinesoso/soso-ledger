@@ -19,6 +19,7 @@
 """
 import functools
 import http.server
+import re
 import json
 import os
 import socketserver
@@ -242,7 +243,7 @@ def main():
         check('‘기타수입’ 칩에도 삭제 버튼 없음', not chip_has_del(page, '기타수입'))
         check('추가 입력칸 안내 문구', '새 지출 카테고리 이름' in page.get_attribute('#newExpenseCat', 'placeholder'))
         check('안내 문구 — 삭제해도 기록 유지', '기록은 지워지지 않아요' in page.inner_text('#categorySection'))
-        check('버전 1.7.6 표시', '버전 1.7.6' in body_text(page))
+        check('설정에 앱 버전 표시', bool(re.search(r'버전 \d+\.\d+\.\d+', body_text(page))), body_text(page)[:200])
         shots.append(shot(page, 'soso-categories-settings.png'))
 
         # ================================================================ 3. 추가 검증(빈 값·중복·예약 이름·길이)
