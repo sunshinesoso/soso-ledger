@@ -8,7 +8,7 @@
   var C = window.SosoCore;
   var CL = window.SosoCloud || null;
   /* 설정 화면에 보이는 앱 버전 — sw.js 의 CACHE_NAME 과 함께 올립니다. */
-  var APP_VERSION = '1.8.2';
+  var APP_VERSION = '1.8.3';
   var STORE_KEY = 'soso-ledger:data:v1';
   var UI_KEY = 'soso-ledger:ui:v1';
   /* 동기화 기기 ID·마지막 동기화 시각은 '데이터'가 아니라 기기 정보라 따로 둡니다(클라우드로 나가지 않음) */
@@ -662,15 +662,7 @@
   function viewMonthly() {
     var m = ensureMonth(ui.ym);
     var s = C.monthSummary(m);
-    var cb = C.categoryBreakdown(m);
-    var total = cb.reduce(function (a, b) { return a + b.amount; }, 0);
-    var p = C.parseYM(ui.ym);
     var lp = C.livingDailyPlan(m, state, C.todayStr());
-    var legend = cb.length ? cb.map(function (c, i) {
-      return '<div class="legend-row"><span class="sw" style="background:' + palette()[i % palette().length] + '"></span>' +
-        '<span class="nm">' + esc(c.category) + '</span>' +
-        '<span class="am">' + C.won(c.amount) + '원 <b class="muted tiny">' + pctLabel(c.pct) + '</b></span></div>';
-    }).join('') : '<div class="empty-note">아직 지출 내역이 없습니다.</div>';
 
     return [
       /* v1.8.2 — 상단 5장 KPI 카드를 1장의 컴팩트 요약 박스로 합칩니다. */
@@ -694,16 +686,8 @@
         '</div>' +
       '</section>',
       renderLivingBudgetCard(m, lp),
-      (s.transferTotal > 0
-        ? '<div class="transfer-strip"><span class="tname">⇄ 이번 달 이체 ' + C.won(s.transferTotal) + '원</span>' +
-          '<span class="tiny muted">지출·수입 합계에는 들어가지 않고, 보내는 곳(-)·받는 곳(+) 계좌 잔액에만 반영돼요.</span></div>'
-        : ''),
-      /* ‘영수증 사진으로 입력’ 카드는 빠른 입력 화면에 이미 있어 홈에서는 숨깁니다(v1.5.5). */
-      '<section class="grid">',
-      card(p.month + '월 지출 비중', '실지출 기준',
-        '<div class="donut-wrap">' + donutSVG(cb, total, '총 지출', C.won(total) + '원') +
-        '<div class="donut-legend">' + legend + '</div></div>'),
-      '</section>',
+      /* v1.8.3 — ‘⇄ 이번 달 이체’ 배너는 통장 탭으로, ‘N월 지출 비중’ 도넛은 캘린더 탭으로 옮겼습니다.
+         월별 가계부는 요약 → 생활비 일일 예산 → 수입·지출 내역 세 섹션만 남깁니다. */
       txCard(m, s)
     ].join('');
   }
@@ -1168,6 +1152,17 @@
     }
 
     var noSpendList = C.noSpendDays(m, { today: today });
+    /* v1.8.3 — 월별 가계부에 있던 ‘N월 지출 비중’ 도넛 카드를 캘린더 아래로 옮겼습니다. */
+    var cb = C.categoryBreakdown(m);
+    var donutTotal = cb.reduce(function (a, b) { return a + b.amount; }, 0);
+    var legend = cb.length ? cb.map(function (c, i) {
+      return '<div class="legend-row"><span class="sw" style="background:' + palette()[i % palette().length] + '"></span>' +
+        '<span class="nm">' + esc(c.category) + '</span>' +
+        '<span class="am">' + C.won(c.amount) + '원 <b class="muted tiny">' + pctLabel(c.pct) + '</b></span></div>';
+    }).join('') : '<div class="empty-note">아직 지출 내역이 없습니다.</div>';
+    var donutCard = card(p.month + '월 지출 비중', '실지출 기준',
+      '<div class="donut-wrap">' + donutSVG(cb, donutTotal, '총 지출', C.won(donutTotal) + '원') +
+      '<div class="donut-legend">' + legend + '</div></div>');
     return '<section class="card">' +
       '<div class="card-head"><div><h2>' + p.year + '년 ' + p.month + '월 캘린더' + (weeklyOnly ? ' · 이번 주' : '') + '</h2>' +
       '<span class="hint">쓴 돈은 \'쓴 O.O만\', 예산 차이는 초록(+)·빨강(-)으로 표시돼요</span></div>' +
@@ -1182,7 +1177,7 @@
       '<span><i style="background:#2f6f9e"></i>고정지출</span>' +
       '<span><i style="background:#238a55"></i>예산 여유(+)</span>' +
       '<span><i style="background:#d14343"></i>예산 초과(-)</span>' +
-      '</div></section>';
+      '</div></section>' + donutCard;
   }
 
   /* ================================================================ 통장 */
@@ -1619,7 +1614,9 @@
   function viewBank() {
     var ym = ui.ym;
     var p = C.parseYM(ym);
-    ensureMonth(ym);   /* 이번 달 반복 이체 예정 줄을 여기서 만들어 둡니다 */
+    var m = ensureMonth(ym);   /* 이번 달 반복 이체 예정 줄을 여기서 만들어 둡니다 */
+    /* v1.8.3 — 월별 가계부에 있던 ‘⇄ 이번 달 이체’ 배너를 통장 탭 상단으로 옮겼습니다. */
+    var s = C.monthSummary(m);
     var list = accountList();
     var banks = list.filter(function (a) { return a.kind !== 'card'; });
     var cards = list.filter(function (a) { return a.kind === 'card'; });
@@ -1645,6 +1642,10 @@
       '</div>' +
       '<div class="tiny muted bill-note">※ 카드를 이 통장에 연결하면 카드마다 <b>출금 예정 (MM.DD) → 출금 후 예상 잔액</b>을 보여 줘요. 연결은 카드 탭 → 수정에서 고르고, 카드값을 미리 넣으려면 카드 탭의 <b>＋ 선결제</b>를 쓰세요. 일반 이체는 통장끼리만 돼요.</div>' +
       '</section>' +
+      (s.transferTotal > 0
+        ? '<div class="transfer-strip bank"><span class="tname">⇄ 이번 달 이체 ' + C.won(s.transferTotal) + '원</span>' +
+          '<span class="tiny muted">지출·수입 합계에는 들어가지 않고, 보내는 곳(-)·받는 곳(+) 계좌 잔액에만 반영돼요.</span></div>'
+        : '') +
       recurringCheckHTML(ym) +
       '<section class="acc-grid" data-drag-container="accounts">' + (bankHTML || '<div class="card empty-note">통장을 추가해 보세요. 이체로 잔액을 옮기려면 통장이 2개 이상 있어야 해요.</div>') + '</section>' +
       recurringRulesHTML();

@@ -193,8 +193,9 @@ def balance_of(page, name):
 
 
 def kpi_value(page, label):
-    box = page.locator('.kpi', has_text=label).first
-    return box.locator('.kpi-value').first.inner_text()
+    """월별 가계부 상단 1박스 요약(.month-summary)에서 값만 읽습니다 (v1.8.2부터 5장 KPI → 1박스)."""
+    col = page.locator('.month-summary .ms-col', has_text=label).first
+    return col.locator('.ms-value').first.inner_text().replace('원', '').replace(',', '').strip()
 
 
 def main():
@@ -255,7 +256,13 @@ def main():
         check('목록에 보내는 곳 → 받는 곳', '생활비 통장 → 카드값 통장' in body, body[:400])
         check('목록에 ⇄ 이체 칩', '⇄ 이체' in body)
         check('이체 금액에 -/+ 없음', '350,000원' in body)
-        check('이체 안내 줄 표시', '이번 달 이체 350,000원' in body)
+        # v1.8.3 — '⇄ 이번 달 이체' 배너는 월별 가계부에서 통장 탭으로 옮겼습니다.
+        check('월별 가계부에는 이체 배너 없음', '이번 달 이체' not in body)
+        open_tab(page, 'reserve')
+        bank_body = body_text(page)
+        check('통장 탭에 이체 배너 표시', '이번 달 이체 350,000원' in bank_body, bank_body[:400])
+        open_tab(page, 'monthly')
+        page.wait_for_timeout(250)
         check('지출 합계는 그대로', kpi_value(page, '이번 달 총 지출') == before_expense,
               [before_expense, kpi_value(page, '이번 달 총 지출')])
         check('이체 행 파란 금액 클래스', page.locator('.tr-row .num.transfer').count() == 1,

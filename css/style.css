@@ -422,6 +422,8 @@ table.tx-table tr:last-child td, table.plain tr:last-child td { border-bottom: 0
   border: 1px solid #cfe0f2;
 }
 .transfer-strip .tname { font-weight: 700; color: #2f6f9e; font-size: 12.5px; }
+/* v1.8.3 — 통장 탭 상단으로 옮긴 이체 배너는 위 카드와 간격을 따로 둠 */
+.transfer-strip.bank { margin: 0 0 14px; }
 
 /* 내역 모달 — 이체 칸·안내 문구 */
 .tx-transfer { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; grid-column: 1 / -1; }

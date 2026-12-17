@@ -431,10 +431,12 @@ def main():
         check('새로고침해도 지운 ‘구독’이 다시 생기지 않음', '구독' not in expReload, expReload)
         check('지출 카테고리 15개 유지(16-구독)', len(expReload) == 15, len(expReload))
 
-        # 도넛·범례 (카테고리 15개)
+        # 도넛·범례 (카테고리 15개) — v1.8.3부터 'N월 지출 비중'은 캘린더 탭 아래에 있습니다.
+        page.click('.tab[data-tab="calendar"]')
+        page.wait_for_timeout(350)
         legend = page.evaluate("document.querySelectorAll('.legend-row').length")
-        check('월별 지출 비중 범례가 그려짐', legend >= 1, legend)
-        check('도넛 SVG 있음', page.locator('svg.donut').count() >= 1)
+        check('캘린더 탭 지출 비중 범례가 그려짐', legend >= 1, legend)
+        check('캘린더 탭 도넛 SVG 있음', page.locator('svg.donut').count() >= 1)
         page.click('.tab[data-tab="annual"]')
         page.wait_for_timeout(350)
         check('연간 통합도 오류 없이 그려짐', page.locator('svg.donut').count() >= 1)
