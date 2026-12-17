@@ -2599,6 +2599,42 @@
     var baseBalToday = planBal.todayWeighted ? planBal.baseWeekendBudget : planBal.baseWeekdayBudget;
     eq('통장 잔액 기준: 오늘 남은 금액의 한 달 기준 차이',
       planBal.todayVsMonthBase, planBal.todayRemaining - baseBalToday);
+
+    /* v1.8.4: 화면 표시는 가중치 일수(remWeight) 대신 실제 달력 일수(remDays)를 쓴다. */
+    var planToday = C.livingDailyPlan(st.months['2026-12'], st, '2026-12-17');
+    eq('12/17 기준 가중치 일수 17.5 유지', planToday.remWeight, 17.5);
+    eq('12/17 기준 실제 남은 일수 15일(오늘 포함)', planToday.remDays, 15);
+    eq('12/17 검사는 통장 잔액 기준 상태', planToday.mode, 'balance');
+    ok('남은 달력 일수는 가중치보다 작다(주말·공휴일 1.5배)', planToday.remDays < planToday.remWeight);
+
+    st.settings.livingBudget.mode = 'budget';
+    var planTodayBudget = C.livingDailyPlan(st.months['2026-12'], st, '2026-12-17');
+    eq('월 예산 기준에서도 남은 일수 15일', planTodayBudget.remDays, 15);
+    eq('월 예산 기준에서도 가중치 일수 17.5 유지', planTodayBudget.remWeight, 17.5);
+    st.settings.livingBudget.mode = 'balance';
+
+    var planDec31 = C.livingDailyPlan(st.months['2026-12'], st, '2026-12-31');
+    eq('말일(12/31) 기준 남은 일수 1일', planDec31.remDays, 1);
+
+    var planJan = C.livingDailyPlan({
+      ym: '2027-01',
+      txs: []
+    }, st, '2026-12-17');
+    eq('다음 달(2027-01) 남은 일수 = 그 달 전체 31일', planJan.remDays, 31);
+
+    var stNov = C.normalizeState({
+      settings: { livingBudget: { mode: 'budget', monthlyBudget: 1000000, useHolidays: true } },
+      months: {
+        '2026-11': {
+          ym: '2026-11',
+          txs: [
+            { id: 'n1', type: 'expense', date: '2026-11-05', category: '식비', amount: 10000, method: '국민카드' }
+          ]
+        }
+      }
+    });
+    var planNov = C.livingDailyPlan(stNov.months['2026-11'], stNov, '2026-12-17');
+    eq('지난 달(2026-11) 남은 일수 0일', planNov.remDays, 0);
   }
 
   function runAll() {

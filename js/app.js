@@ -8,7 +8,7 @@
   var C = window.SosoCore;
   var CL = window.SosoCloud || null;
   /* 설정 화면에 보이는 앱 버전 — sw.js 의 CACHE_NAME 과 함께 올립니다. */
-  var APP_VERSION = '1.8.3';
+  var APP_VERSION = '1.8.4';
   var STORE_KEY = 'soso-ledger:data:v1';
   var UI_KEY = 'soso-ledger:ui:v1';
   /* 동기화 기기 ID·마지막 동기화 시각은 '데이터'가 아니라 기기 정보라 따로 둡니다(클라우드로 나가지 않음) */
@@ -1065,7 +1065,7 @@
     var subText = isBalance
       ? ('통장 남은 돈 ' + C.won(lp.bankBalance) + '원' + (isCurMonth ? ' · 오늘 지출 ' + C.won(lp.todaySpent) + '원' : ''))
       : ('예산 ' + C.won(cfg.monthlyBudget) + '원 중 ' + C.won(lp.remainingPool) + '원 남음' + (isCurMonth ? ' · 오늘 지출 ' + C.won(lp.todaySpent) + '원' : ''));
-    var remText = lp.remWeight > 0 ? '<span class="lb-remain">남은 ' + (Math.round(lp.remWeight * 10) / 10) + '일</span>' : '';
+    var remText = lp.remDays > 0 ? '<span class="lb-remain">남은 ' + lp.remDays + '일</span>' : '';
     var pills = cfg.categories.map(function (c) {
       var amt = lp.stats.byCategory[c] || 0;
       return '<span class="lb-pill">✓ ' + esc(c) + ' ' + C.won(amt) + '원' + (amt < 0 ? ' (환급)' : '') + '</span>';

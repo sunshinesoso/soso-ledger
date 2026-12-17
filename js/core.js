@@ -1477,6 +1477,8 @@
 
     var remWeight = 0;
     for (var rd = Math.max(1, currentDay); rd <= totalDays; rd++) remWeight += dayWeights[rd].weight;
+    /* 화면에 보여 줄 실제 남은 달력 일수(오늘 포함 말일까지). 계산에는 remWeight를 그대로 씁니다. */
+    var remDays = Math.max(0, totalDays - Math.max(1, currentDay) + 1);
 
     var baseUnit = totalMonthWeight > 0 ? (initialPool / totalMonthWeight) : 0;
     var todayUnit = remWeight > 0 ? (poolAtTodayStart / remWeight) : 0;
@@ -1531,6 +1533,7 @@
       stats: stats,
       totalMonthWeight: totalMonthWeight,
       remWeight: remWeight,
+      remDays: remDays,
       baseWeekdayBudget: Math.round(baseUnit),
       baseWeekendBudget: Math.round(baseUnit * mult),
       weekdayBudget: Math.round(todayUnit),
