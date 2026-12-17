@@ -2425,3 +2425,22 @@ body.is-dragging * { cursor: grabbing !important; }
   .lb-daily-grid { grid-template-columns: 1fr; }
   .lb-mode-btn { font-size: 11.5px; padding: 7px 6px; }
 }
+
+/* 모바일 달력 한 줄 맞춤 (v1.8.1): 7열 그리드 그대로, 좁은 칸에서도 값이 줄바꿈 없이 한 줄에 들어가게 */
+@media (max-width: 680px) {
+  .cal-sp { display: none; }
+  .cal-head, .cal-grid { gap: 3px; }
+  .cal-cell { padding: 6px 2px; gap: 2px; border-radius: 8px; }
+  .cal-grid.weekly .cal-cell { min-height: 92px; padding: 6px 2px; }
+  .cal-cell .dnum { font-size: 11px; margin-bottom: 1px; }
+  .cal-bgt, .cal-spent, .cal-diff, .cal-line,
+  .cal-grid.weekly .cal-bgt, .cal-grid.weekly .cal-spent,
+  .cal-grid.weekly .cal-diff, .cal-grid.weekly .cal-line {
+    font-size: 9.5px;
+    letter-spacing: -0.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: clip;
+    line-height: 1.3;
+  }
+}

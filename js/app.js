@@ -102,7 +102,7 @@
     var sign = signed >= 0 ? '+' : '-';
     var absAmt = Math.abs(signed);
     return '<span class="cal-line ' + kind + '" title="' + label + ' ' + C.wonUnit(amount) + '">' +
-      '<span class="cl-lbl">' + label + ' </span><span class="cl-lbl-s">' + shortLabel + ' </span>' +
+      '<span class="cl-lbl">' + label + '</span><span class="cl-lbl-s">' + shortLabel + '</span><span class="cal-sp"> </span>' +
       '<span class="cl-full">' + sign + C.won(absAmt) + '</span>' +
       '<span class="cl-short">' + sign + compactWon(absAmt) + '</span></span>';
   }
@@ -1127,14 +1127,14 @@
       var ld = lp.days[d.day];
       var lines = '';
       if (ld) {
-        lines += '<span class="cal-bgt' + (ld.weighted ? ' wknd' : '') + '">예 ' + compactWon(ld.budget) + '</span>';
+        lines += '<span class="cal-bgt' + (ld.weighted ? ' wknd' : '') + '">예<span class="cal-sp"> </span>' + compactWon(ld.budget) + '</span>';
         if (ld.spent !== 0) {
-          lines += '<span class="cal-spent">쓴 ' + compactWon(ld.spent) + '</span>';
+          lines += '<span class="cal-spent">쓴<span class="cal-sp"> </span>' + compactWon(ld.spent) + '</span>';
         } else if (ld.isPast || ld.isToday) {
-          lines += '<span class="cal-spent muted">쓴 0</span>';
+          lines += '<span class="cal-spent muted">쓴<span class="cal-sp"> </span>0</span>';
         }
         if (ld.isToday) {
-          lines += '<span class="cal-diff ' + (ld.diff >= 0 ? 'pos' : 'neg') + '">' + (ld.diff >= 0 ? '남 ' + compactWon(ld.diff) : '-' + compactWon(-ld.diff)) + '</span>';
+          lines += '<span class="cal-diff ' + (ld.diff >= 0 ? 'pos' : 'neg') + '">' + (ld.diff >= 0 ? '남<span class="cal-sp"> </span>' + compactWon(ld.diff) : '-' + compactWon(-ld.diff)) + '</span>';
         } else if (ld.isPast) {
           lines += '<span class="cal-diff ' + (ld.diff >= 0 ? 'pos' : 'neg') + '">' + (ld.diff >= 0 ? '+' + compactWon(ld.diff) : '-' + compactWon(-ld.diff)) + '</span>';
         }
