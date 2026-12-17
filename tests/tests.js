@@ -2588,11 +2588,17 @@
     eq('생활비 예산 기준 남은 돈', planBudget.remainingPool, 890000);
     eq('생활비 오늘 남은 금액 = 오늘 예산 - 오늘 지출', planBudget.todayRemaining, planBudget.todayBudget - 10000);
     ok('주말 예산이 평일보다 1.5배 큼', planBudget.weekendBudget > planBudget.weekdayBudget);
+    var baseTodayBudget = planBudget.todayWeighted ? planBudget.baseWeekendBudget : planBudget.baseWeekdayBudget;
+    eq('생활비 오늘 남은 금액의 한 달 기준 차이 = 남은 금액 - 오늘 기준액',
+      planBudget.todayVsMonthBase, planBudget.todayRemaining - baseTodayBudget);
 
     st.settings.livingBudget.mode = 'balance';
     var planBal = C.livingDailyPlan(st.months['2026-12'], st, '2026-12-16');
     eq('통장 잔액 기준 남은 돈 = 437,862', planBal.remainingPool, 437862);
     eq('통장 잔액 기준 모드', planBal.mode, 'balance');
+    var baseBalToday = planBal.todayWeighted ? planBal.baseWeekendBudget : planBal.baseWeekdayBudget;
+    eq('통장 잔액 기준: 오늘 남은 금액의 한 달 기준 차이',
+      planBal.todayVsMonthBase, planBal.todayRemaining - baseBalToday);
   }
 
   function runAll() {

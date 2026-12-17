@@ -1540,6 +1540,8 @@
       todaySpent: stats.spentToday,
       todayRemaining: todayRemaining,
       todayDeltaVsBase: todayBudget - baseTodayBudget,
+      /* 오늘 남은 금액이 1일~말일 기준 기본 일일 예산(평일/주말 해당 기준액)에서 얼마나 다른지 (v1.8.2 카드 배지) */
+      todayVsMonthBase: todayRemaining - baseTodayBudget,
       days: days
     };
   }
