@@ -14,7 +14,7 @@
 
   var EXPENSE_CATEGORIES = [
     '식비', '생필품', '교통', '주거·공과금', '통신', '교육', '의료',
-    '보험', '여가', '의류·미용', '경조사', '자녀', '저축', '구독', '기타'
+    '보험', '대출이자', '여가', '의류·미용', '경조사', '자녀', '저축', '구독', '기타'
   ];
   var INCOME_CATEGORIES = ['급여', '부수입', '이자', '기타수입'];
   var FIXED_CATEGORY = '고정지출';
@@ -594,16 +594,41 @@
   }
 
   var DEFAULT_LIVING_CATEGORIES = ['식비', '생필품', '의료', '의류·미용'];
+  /* 카드 사용 시 자동 이체 대상에서 빼는 카테고리 (v1.9.0) — 고정지출은 일반 지출에 없어 따로 뺍니다. */
+  var AUTO_TRANSFER_EXCLUDED_CATEGORIES = ['교육', '보험', '대출이자'];
+  /* 카드별 출금 통장 기본 매핑 (v1.9.0) — 이름이 비슷한 통장이 있으면 자동으로 찾습니다. */
+  var DEFAULT_CARD_BANK_NAMES = {
+    '신한': '나영이카드+애들학원비 통장',
+    '롯데': '나영이카드+애들학원비 통장',
+    '국민': '성태 카드 통장',
+    '현대': '성태 카드 통장'
+  };
 
   function defaultLivingBudget() {
     return {
-      mode: 'balance',
+      /* v1.9.0 — 기본은 ‘월 예산 기준’. 통장 잔액 기준은 검산용입니다. */
+      mode: 'budget',
       monthlyBudget: 1000000,
       weekendMultiplier: 1.5,
       useHolidays: true,
       bankAccountId: '',
-      categories: DEFAULT_LIVING_CATEGORIES.slice()
+      categories: DEFAULT_LIVING_CATEGORIES.slice(),
+      /* 카드 생활비 지출 → 생활비통장에서 카드 출금 통장으로 예정 이체 자동 생성 */
+      cardAutoTransfer: true,
+      /* 카드 브랜드(신한·롯데·국민·현대…) → 출금 통장 id (비어 있으면 이름으로 자동 찾기) */
+      cardBanks: {}
     };
+  }
+
+  function normalizeCardBanks(raw) {
+    var out = {};
+    var o = (raw && typeof raw === 'object') ? raw : {};
+    Object.keys(o).forEach(function (k) {
+      var key = String(k || '').replace(/카드$/, '').trim();
+      var v = String(o[k] == null ? '' : o[k]).trim();
+      if (key && v) out[key] = v;
+    });
+    return out;
   }
 
   function normalizeLivingBudget(raw) {
@@ -614,13 +639,60 @@
       : def.categories.slice();
     var mult = num(o.weekendMultiplier);
     if (!(mult >= 1 && mult <= 5)) mult = def.weekendMultiplier;
+    /* v1.9.0 마이그레이션: 예전 버전은 기본값으로 저장된 mode:'balance' 가 ‘사용자가 고른 값’인지
+       구분할 수 없습니다. v1.9.0 이전 기록(v2 표시 없음)의 balance 는 기본값이었으므로 budget 으로 옮깁니다.
+       설정에서 통장 잔액 기준을 고르면 v2:true 와 함께 저장되어 그대로 유지됩니다. */
+    var isBudget = o.mode !== 'balance' || o.v2 !== true;
     return {
-      mode: o.mode === 'budget' ? 'budget' : 'balance',
+      mode: isBudget ? 'budget' : 'balance',
       monthlyBudget: o.monthlyBudget != null ? Math.max(0, num(o.monthlyBudget)) : def.monthlyBudget,
       weekendMultiplier: Math.round(mult * 100) / 100,
       useHolidays: o.useHolidays !== false,
       bankAccountId: String(o.bankAccountId || ''),
-      categories: cats
+      categories: cats,
+      cardAutoTransfer: o.cardAutoTransfer !== false,
+      cardBanks: normalizeCardBanks(o.cardBanks),
+      v2: true
+    };
+  }
+
+  /* ---------------------------------------------------------------- 주택자금 목표 (v1.9.0) */
+  function defaultHousingGoal() {
+    return { target: 0, expectedRefund: 0, expectedBonus: 0 };
+  }
+
+  function normalizeHousingGoal(raw) {
+    var o = (raw && typeof raw === 'object') ? raw : {};
+    return {
+      target: Math.max(0, num(o.target)),
+      expectedRefund: Math.max(0, num(o.expectedRefund)),
+      expectedBonus: Math.max(0, num(o.expectedBonus))
+    };
+  }
+
+  /* 주택자금 목표 진행률 — 현재 자산(순자산) + 예정 환급·상여 대비 목표 금액 */
+  function housingGoalProgress(goal, opts) {
+    var g = normalizeHousingGoal(goal);
+    var o = opts || {};
+    var current = num(o.currentAssets);
+    var monthlySavings = num(o.monthlySavings);
+    var upcoming = g.expectedRefund + g.expectedBonus;
+    var available = current + upcoming;
+    var remaining = Math.max(0, g.target - available);
+    var pct = g.target > 0 ? Math.max(0, Math.min(100, (available / g.target) * 100)) : 0;
+    var monthsLeft = (g.target > 0 && remaining > 0 && monthlySavings > 0) ? Math.ceil(remaining / monthlySavings) : 0;
+    return {
+      target: g.target,
+      currentAssets: current,
+      monthlySavings: monthlySavings,
+      expectedRefund: g.expectedRefund,
+      expectedBonus: g.expectedBonus,
+      upcoming: upcoming,
+      available: available,
+      remaining: remaining,
+      pct: pct,
+      monthsLeft: monthsLeft,
+      reached: g.target > 0 && available >= g.target
     };
   }
 
@@ -640,6 +712,8 @@
       expenseCategories: defaultExpenseCategories(),
       incomeCategories: defaultIncomeCategories(),
       livingBudget: defaultLivingBudget(),
+      /* 주택자금 목표 (v1.9.0) — 목표 금액·예정 환급·예정 상여 */
+      housingGoal: defaultHousingGoal(),
       /* 앱 잠금 — 4자리 숫자. 화면에 그대로 남기지 않도록 해시만 보관합니다. */
       lock: { enabled: false, pinHash: '', setAt: 0 },
       cloud: defaultCloud()
@@ -701,6 +775,20 @@
        통장을 고르지 않은 수입은 칸을 만들지 않아 예전 저장 파일과도 그대로 맞습니다. */
     if (type === 'income' && String(o.to || '')) {
       tx.to = String(o.to);
+    }
+    /* 환급(마이너스 지출) 추가 항목 (v1.9.0) — 있는 값만 저장해 예전 파일과 모양이 같게 둡니다.
+       · refundAccountId : 환급금이 실제로 들어오는 통장(입금 계좌)
+       · attrYm          : 귀속월 — 통계·생활비 예산은 이 달에 반영(잔액은 실제 입금일 기준)
+       · applyToBudget    : false 이면 생활비 예산 한도에는 반영하지 않고 카테고리 통계에만 반영
+       · oneTime         : 일회성 지출 — 평균 계산에서 제외
+       · excludeFromBudget: 예산 제외 — 생활비 예산에서 빼기 */
+    if (type === 'expense') {
+      if (String(o.refundAccountId || '')) tx.refundAccountId = String(o.refundAccountId);
+      if (isYM(o.attrYm)) tx.attrYm = o.attrYm;
+      if (o.applyToBudget === false) tx.applyToBudget = false;
+      if (o.oneTime) tx.oneTime = true;
+      if (o.excludeFromBudget) tx.excludeFromBudget = true;
+      if (String(o.autoTransferId || '')) tx.autoTransferId = String(o.autoTransferId);
     }
     /* 할부로 나눠 담은 내역이면 회차 정보를 남깁니다(저장·동기화 뒤에도 유지).
        일반 내역에는 이 칸을 만들지 않아 저장 파일이 불필요하게 커지지 않습니다. */
@@ -918,7 +1006,7 @@
     return (Array.isArray(raw) ? raw : []).map(function (p, i) {
       var o = p || {};
       var status = normalizeTransferPlanStatus(o.status);
-      return {
+      var plan = {
         id: String(o.id || ('plan-' + (i + 1))),
         ruleId: String(o.ruleId || ''),
         from: String(o.from || ''),
@@ -931,6 +1019,11 @@
         includeInSavings: !!o.includeInSavings,
         edited: !!o.edited
       };
+      /* 카드 생활비 자동 이체 (v1.9.0) — 있는 값만 남겨 예전 저장 파일과 모양을 유지합니다.
+         자동으로 만든 예정 이체는 auto:true, 지출 내역과는 linkedTxId 로 연결됩니다. */
+      if (o.auto) plan.auto = true;
+      if (String(o.linkedTxId || '')) plan.linkedTxId = String(o.linkedTxId);
+      return plan;
     }).filter(function (p) { return !!p.date && p.amount > 0; });
   }
 
@@ -1042,6 +1135,8 @@
       memo: String(p.memo || ''), amount: Math.abs(num(p.amount)), method: '',
       from: p.from, to: p.to, source: 'recurring'
     };
+    /* 이 줄이 자동 생성된 카드 생활비 예정 이체면 만들어지는 이체 내역에도 표시를 달아 둡니다 */
+    if (p.auto) tx.source = 'card-auto';
     /* 이 줄이 저축성 이체면 만들어지는 이체 내역도 같은 표시를 달고 나옵니다(v1.7.5) */
     if (p.includeInSavings) tx.includeInSavings = true;
     m.txs.push(tx);
@@ -1123,7 +1218,25 @@
        없던 예전 기록만 기본 목록으로 채웁니다. */
     out.settings.expenseCategories = normalizeCategoryList(out.settings.expenseCategories, EXPENSE_CATEGORIES, DEFAULT_EXPENSE_CATEGORY);
     out.settings.incomeCategories = normalizeCategoryList(out.settings.incomeCategories, INCOME_CATEGORIES, DEFAULT_INCOME_CATEGORY);
+    /* v1.9.0 — 새 기본 카테고리 ‘대출이자’를 기존 목록에도 한 번만 넣어 줍니다.
+       사용자가 나중에 지워도 catV19 표시가 있어 다시 넣지 않습니다. */
+    if (!out.settings.catV19) {
+      var expList = out.settings.expenseCategories.slice();
+      if (expList.indexOf('대출이자') < 0) {
+        var lastCat = expList.length ? expList[expList.length - 1] : '';
+        var atLoan = expList.indexOf('보험');
+        if (atLoan >= 0) expList.splice(atLoan + 1, 0, '대출이자');
+        else expList.splice(Math.max(0, expList.length - 1), 0, '대출이자');
+        if (expList[expList.length - 1] !== lastCat && lastCat) {
+          expList.splice(expList.indexOf(lastCat), 1);
+          expList.push(lastCat);
+        }
+        out.settings.expenseCategories = expList;
+      }
+      out.settings.catV19 = true;
+    }
     out.settings.livingBudget = normalizeLivingBudget(s.settings && s.settings.livingBudget);
+    out.settings.housingGoal = normalizeHousingGoal(s.settings && s.settings.housingGoal);
     var lk = out.settings.lock || {};
     out.settings.lock = {
       enabled: !!lk.enabled && !!lk.pinHash,
@@ -1141,17 +1254,27 @@
     out.recurringTransfers = normalizeRecurringTransfers(s.recurringTransfers);
     out.accounts = (Array.isArray(s.accounts) ? s.accounts : []).map(function (a, i) {
       var o = a || {};
-      return {
+      var accName = String(o.name || '통장');
+      var accKind = normalizeAccountKind(o.kind);
+      var openDate = String(o.openingDate || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(openDate)) openDate = '';
+      var acc = {
         id: o.id || 'acc-' + i,
-        name: String(o.name || '통장'),
-        kind: normalizeAccountKind(o.kind),
+        name: accName,
+        kind: accKind,
         opening: num(o.opening),
+        /* v1.9.0 — 기초잔액 기준일: 이 날짜 이전의 거래·이체는 잔액 계산에서 뺍니다. 비어 있으면 예전처럼 전부 반영 */
+        openingDate: openDate,
+        /* v1.9.0 — 저축 포함 여부(기본: 경조사·미용·여행·차량 적립 통장은 제외) */
+        includeInSavings: (typeof o.includeInSavings === 'boolean') ? o.includeInSavings : defaultAccountIncludeInSavings(accName),
+        /* v1.9.0 — 대출 계좌(원금 상환은 이체로, 이자는 지출로) */
+        isLoan: !!o.isLoan,
         color: o.color || '',
         /* 카드 — 연결 출금 통장, 청구할인·보정, 선결제 (v1.7.0).
            통장 계좌에는 이 칸을 만들지 않아 저장 파일이 불필요하게 커지지 않습니다. */
-        linkedBankId: o.kind === 'card' ? String(o.linkedBankId || '') : '',
-        adjustments: o.kind === 'card' ? normalizeAdjustments(o.adjustments) : [],
-        prepayments: o.kind === 'card' ? normalizePrepayments(o.prepayments) : [],
+        linkedBankId: accKind === 'card' ? String(o.linkedBankId || '') : '',
+        adjustments: accKind === 'card' ? normalizeAdjustments(o.adjustments) : [],
+        prepayments: accKind === 'card' ? normalizePrepayments(o.prepayments) : [],
         entries: (Array.isArray(o.entries) ? o.entries : []).map(function (e, ei) {
           return {
             id: e.id || 'entry-' + i + '-' + ei,
@@ -1161,6 +1284,12 @@
           };
         })
       };
+      /* 은행 잔액 확인 값 (v1.9.0) — 있는 값만 보관 */
+      if (o.bankCheckedBalance != null && isFinite(Number(o.bankCheckedBalance))) {
+        acc.bankCheckedBalance = num(o.bankCheckedBalance);
+        acc.bankCheckedAt = String(o.bankCheckedAt || '');
+      }
+      return acc;
     });
     return out;
   }
@@ -1290,8 +1419,9 @@
   }
 
   /* ---------------------------------------------------------------- 월 요약 */
-  function monthSummary(month) {
-    var m = month || {};
+  /* months 를 주면 귀속월(attrYm)을 반영한 내역으로 집계합니다(통계는 귀속월, 잔액은 실제 날짜). */
+  function monthSummary(month, months) {
+    var m = effectiveMonth(month, months);
     var txs = m.txs || [];
     var totalIncome = txs.reduce(function (s, t) {
       return s + (t.type === 'income' ? num(t.amount) : 0);
@@ -1327,8 +1457,8 @@
     };
   }
 
-  function categoryBreakdown(month) {
-    var m = month || {};
+  function categoryBreakdown(month, months) {
+    var m = effectiveMonth(month, months);
     var map = {};
     function add(cat, amt) {
       if (!amt) return;
@@ -1398,17 +1528,68 @@
     return null;
   }
 
-  function livingExpenseStats(month, cfg, today) {
-    var m = month || {};
+  /* ---------------------------------------------------------------- 귀속월·환급·예산 반영 (v1.9.0) */
+  /* 내역이 통계에서 어느 달에 잡히는지 — attrYm(귀속월)이 있으면 그 달, 없으면 실제 날짜의 달 */
+  function txEffectiveYm(t) {
+    if (!t || typeof t !== 'object') return '';
+    if (isYM(t.attrYm)) return t.attrYm;
+    return String(t.date || '').slice(0, 7);
+  }
+
+  /* 통계용 달 — 모든 달의 내역 중 귀속월이 이 달인 것을 모으고, 이 달에 담겼지만 귀속월이 다른 달인 것은 뺍니다.
+     months 를 주지 않으면 넘긴 달 그대로 돌려줍니다(예전 테스트·단일 달 계산 호환). */
+  function effectiveMonth(month, months) {
+    var m = (month && typeof month === 'object') ? month : {};
+    var map = (months && typeof months === 'object') ? months : null;
+    if (!map) return m;
+    var ym = isYM(m.ym) ? m.ym : '';
+    if (!ym) return m;
+    var seen = {}, list = [];
+    function push(t) {
+      if (!t) return;
+      var k = t.id ? String(t.id) : ('#' + list.length);
+      if (seen[k]) return;
+      seen[k] = true;
+      list.push(t);
+    }
+    Object.keys(map).forEach(function (k) {
+      var mm = map[k];
+      if (!mm) return;
+      (mm.txs || []).forEach(function (t) { if (t && txEffectiveYm(t) === ym) push(t); });
+    });
+    (m.txs || []).forEach(function (t) { if (t && txEffectiveYm(t) === ym) push(t); });
+    return Object.assign({}, m, { txs: list });
+  }
+
+  /* 생활비 일일 예산·한도 계산에 넣을 지출인지 — ‘예산 제외’ 또는 ‘생활비 예산에 반영 안 함’은 뺍니다. */
+  function appliesToLivingBudget(t) {
+    if (!t || t.type !== 'expense') return false;
+    if (t.excludeFromBudget === true) return false;
+    if (t.applyToBudget === false) return false;
+    return true;
+  }
+
+  /* 생활비 통계.
+     · byCategory       : 예산에 반영되는 카테고리별 월 순지출(지출 − 환급, 음수 가능)
+     · clampedByCategory: 한도 계산용 — 카테고리별 순지출이 0원 미만이면 0원으로 본 값(다른 카테고리와 상쇄하지 않음)
+     · byCategoryAll    : 예산 제외·반영 안 함까지 포함한 카테고리 통계(순부담)
+     · spentTotal       : 한도 계산용 월 생활비 순지출 = Σ clampedByCategory
+     · spentBeforeToday : 어제까지의 순지출(같은 방식으로 카테고리별 0원 바닥)
+     · spentToday       : 오늘 쓴 생활비(카테고리별 0원 바닥)
+     oneTime(일회성) 지출은 평균 계산에서 뺍니다. */
+  function livingExpenseStats(month, cfg, today, months) {
+    var m = effectiveMonth(month, months);
     var c = normalizeLivingBudget(cfg);
     var catSet = {};
     c.categories.forEach(function (k) { catSet[k] = true; });
     var td = today || todayStr();
-    var byCategory = {};
-    c.categories.forEach(function (k) { byCategory[k] = 0; });
+    var byCategory = {}, byCategoryAll = {}, beforeCat = {}, todayCat = {}, afterTodayCat = {};
+    c.categories.forEach(function (k) {
+      byCategory[k] = 0; byCategoryAll[k] = 0; beforeCat[k] = 0; todayCat[k] = 0; afterTodayCat[k] = 0;
+    });
     var byDay = {};
-    var spentTotal = 0, spentBeforeToday = 0, spentToday = 0, spentFromToday = 0;
-    var hasRefund = false;
+    var hasRefund = false, oneTimeTotal = 0, excludedTotal = 0, rawSpentTotal = 0;
+    var exclOneTimeSum = 0, dayCounts = {};
 
     (m.txs || []).forEach(function (t) {
       if (!t || t.type !== 'expense') return;
@@ -1416,46 +1597,121 @@
       if (!catSet[cat]) return;
       var amt = num(t.amount);
       if (amt < 0) hasRefund = true;
-      byCategory[cat] = (byCategory[cat] || 0) + amt;
-      spentTotal += amt;
+      byCategoryAll[cat] = (byCategoryAll[cat] || 0) + amt;
       var dStr = String(t.date || '').slice(0, 10);
       var dNum = Number(dStr.slice(8, 10));
-      if (dNum >= 1) byDay[dNum] = (byDay[dNum] || 0) + amt;
+      if (!appliesToLivingBudget(t)) {
+        excludedTotal += amt;
+        return;
+      }
+      if (t.oneTime) oneTimeTotal += amt;
+      else if (amt > 0) exclOneTimeSum += amt;
+      rawSpentTotal += amt;
+      byCategory[cat] = (byCategory[cat] || 0) + amt;
+      if (dNum >= 1) {
+        byDay[dNum] = (byDay[dNum] || 0) + amt;
+        dayCounts[dNum] = (dayCounts[dNum] || 0) + 1;
+      }
       if (dStr) {
-        if (dStr < td) spentBeforeToday += amt;
-        else {
-          spentFromToday += amt;
-          if (dStr === td) spentToday += amt;
-        }
+        if (dStr < td) beforeCat[cat] += amt;
+        else if (dStr === td) todayCat[cat] += amt;
+        else afterTodayCat[cat] += amt;
       }
     });
+
+    var clampedByCategory = {};
+    var spentTotal = 0, spentBeforeToday = 0, spentToday = 0, spentFromToday = 0;
+    c.categories.forEach(function (k) {
+      clampedByCategory[k] = Math.max(0, byCategory[k] || 0);
+      spentTotal += clampedByCategory[k];
+      spentBeforeToday += Math.max(0, beforeCat[k] || 0);
+      spentToday += Math.max(0, todayCat[k] || 0);
+      spentFromToday += Math.max(0, (todayCat[k] || 0) + (afterTodayCat[k] || 0));
+    });
+
+    /* 평균 계산 — 일회성 지출을 뺀 하루 평균 생활비(오늘이 있는 달은 오늘까지 지난 날 수로 나눔) */
+    var ym = m.ym || td.slice(0, 7);
+    var tdYM = td.slice(0, 7);
+    var elapsed = ym === tdYM ? Number(td.slice(8, 10)) : (ym < tdYM ? daysInMonth(ym) : 0);
+    var avgDailyExclOneTime = elapsed > 0 ? Math.round(exclOneTimeSum / elapsed) : 0;
 
     return {
       categories: c.categories,
       byCategory: byCategory,
+      clampedByCategory: clampedByCategory,
+      byCategoryAll: byCategoryAll,
       byDay: byDay,
       spentTotal: spentTotal,
       spentBeforeToday: spentBeforeToday,
       spentToday: spentToday,
       spentFromToday: spentFromToday,
+      rawSpentTotal: rawSpentTotal,
+      excludedTotal: excludedTotal,
+      oneTimeTotal: oneTimeTotal,
+      avgDailyExclOneTime: avgDailyExclOneTime,
+      elapsedDays: elapsed,
       hasRefund: hasRefund
     };
   }
 
+  /* 아직 카드 출금 통장으로 옮기지 않은 자동 예정 이체 합계 (카드 생활비) */
+  function pendingAutoTransfers(state, bankId) {
+    var st = (state && typeof state === 'object') ? state : {};
+    var months = (st.months && typeof st.months === 'object') ? st.months : {};
+    var id = String(bankId || '');
+    var list = [];
+    Object.keys(months).sort().forEach(function (k) {
+      var m = months[k];
+      ((m && m.transferPlans) || []).forEach(function (p) {
+        if (!p || p.status !== 'pending' || !p.auto) return;
+        if (id && String(p.from) !== id) return;
+        list.push(Object.assign({ ym: k }, p));
+      });
+    });
+    var total = list.reduce(function (sum, p) { return sum + num(p.amount); }, 0);
+    return { list: list, total: total };
+  }
+
+  /* 한 통장에서 나가야 할 ‘예정(pending)’ 이체 전체 합계 — 반복 이체 + 자동 카드 이체.
+     fromId 를 주면 그 통장이 보내는 예정만 셉니다. */
+  function pendingOutTotal(months, bankId) {
+    var map = (months && typeof months === 'object') ? months : {};
+    var id = String(bankId || '');
+    var total = 0, count = 0;
+    Object.keys(map).forEach(function (k) {
+      ((map[k] && map[k].transferPlans) || []).forEach(function (p) {
+        if (!p || p.status !== 'pending') return;
+        if (id && String(p.from) !== id) return;
+        total += num(p.amount);
+        count += 1;
+      });
+    });
+    return { total: total, count: count };
+  }
+
   function livingDailyPlan(month, state, today) {
-    var m = month || {};
     var st = (state && typeof state === 'object') ? state : {};
     var cfg = normalizeLivingBudget(st.settings && st.settings.livingBudget);
+    var m = effectiveMonth(month, st.months);
     var ym = m.ym || todayStr().slice(0, 7);
     var td = today || todayStr();
     var tdYM = td.slice(0, 7);
     var totalDays = daysInMonth(ym);
     var mult = cfg.weekendMultiplier || 1.5;
 
-    var stats = livingExpenseStats(m, cfg, td);
+    var stats = livingExpenseStats(m, cfg, td, st.months);
     var bank = findLivingBank(st.accounts, cfg);
     var bankBalance = bank ? accountBalance(bank, { months: st.months, accounts: st.accounts }) : null;
-    var effectiveMode = (cfg.mode === 'balance' && bankBalance !== null) ? 'balance' : 'budget';
+    var pending = pendingAutoTransfers(st, bank ? bank.id : '');
+    var pendingCardOut = pending.total;
+    var bankAvailable = bankBalance !== null ? (bankBalance - pendingCardOut) : null;
+    var effectiveMode = (cfg.mode === 'balance' && bankAvailable !== null) ? 'balance' : 'budget';
+
+    /* 월 예산 기준 남은 예산과 통장 잔액 기준(검산)의 차이 */
+    var budgetRemaining = cfg.monthlyBudget - stats.spentTotal;
+    var balanceGap = bankAvailable !== null ? (bankAvailable - budgetRemaining) : null;
+    var gapThreshold = Math.max(50000, Math.round(Math.max(0, cfg.monthlyBudget) * 0.1));
+    var largeGap = balanceGap !== null && Math.abs(balanceGap) >= gapThreshold;
 
     var dayWeights = [];
     var totalMonthWeight = 0;
@@ -1467,13 +1723,20 @@
     }
 
     var currentDay = ym === tdYM ? Number(td.slice(8, 10)) : (ym < tdYM ? totalDays + 1 : 1);
-    var remainingPool = effectiveMode === 'balance' ? bankBalance : (cfg.monthlyBudget - stats.spentTotal);
+    var remainingPool = effectiveMode === 'balance' ? bankAvailable : budgetRemaining;
     var initialPool = effectiveMode === 'balance'
-      ? (bankBalance + stats.spentTotal)
+      ? (bankAvailable + stats.spentTotal)
       : cfg.monthlyBudget;
-    var poolAtTodayStart = ym === tdYM
-      ? (remainingPool + stats.spentToday)
-      : (ym > tdYM ? initialPool : 0);
+    /* 오늘 예산 = (월 예산 − 어제까지의 생활비 순지출) ÷ (오늘 포함 남은 가중일수)
+       — 오늘 쓴 돈은 ‘오늘 예산’에서 빼지 않고 ‘오늘 남은 금액’에서만 뺍니다(이중 차감 금지). */
+    var poolAtTodayStart;
+    if (ym === tdYM) {
+      poolAtTodayStart = effectiveMode === 'balance'
+        ? (bankAvailable + stats.spentToday)
+        : (cfg.monthlyBudget - stats.spentBeforeToday);
+    } else {
+      poolAtTodayStart = ym > tdYM ? initialPool : 0;
+    }
 
     var remWeight = 0;
     for (var rd = Math.max(1, currentDay); rd <= totalDays; rd++) remWeight += dayWeights[rd].weight;
@@ -1527,6 +1790,22 @@
       requestedMode: cfg.mode,
       bank: bank,
       bankBalance: bankBalance,
+      pendingCardOut: pendingCardOut,
+      pendingCardList: pending.list,
+      bankAvailable: bankAvailable,
+      budgetRemaining: budgetRemaining,
+      balanceGap: balanceGap,
+      largeGap: largeGap,
+      gapThreshold: gapThreshold,
+      balanceCheck: {
+        bankBalance: bankBalance,
+        pendingCardOut: pendingCardOut,
+        bankAvailable: bankAvailable,
+        budgetRemaining: budgetRemaining,
+        gap: balanceGap,
+        largeGap: largeGap,
+        threshold: gapThreshold
+      },
       initialPool: initialPool,
       remainingPool: remainingPool,
       poolAtTodayStart: poolAtTodayStart,
@@ -1548,6 +1827,470 @@
       days: days
     };
   }
+
+  /* ---------------------------------------------------------------- 저축 포함 계좌 (v1.9.0) */
+  /* 기본값: 경조사·미용·여행·차량 적립 통장은 저축에서 빼고, 이름이 적금·저축·도약·청약·세이프박스 등인
+     적립 통장만 저축으로 봅니다. 설정(계좌 수정)에서 계좌마다 직접 바꿀 수 있습니다. */
+  function defaultAccountIncludeInSavings(name) {
+    var n = String(name == null ? '' : name);
+    if (/경조사|미용|여행|차량/.test(n)) return false;
+    return /예금|적금|저축|도약|청약|세이프박스|투자|증권|연금|비상금|적립/.test(n);
+  }
+
+  function isSavingsAccount(acc) { return !!(acc && acc.includeInSavings); }
+
+  /* 저축 포함으로 표시한 통장들의 잔액 합계 */
+  function savingsAccountsTotal(accounts, opts) {
+    return (Array.isArray(accounts) ? accounts : []).reduce(function (s, a) {
+      if (!a || normalizeAccountKind(a.kind) === 'card') return s;
+      if (!isSavingsAccount(a)) return s;
+      return s + accountBalance(a, opts);
+    }, 0);
+  }
+
+  /* ---------------------------------------------------------------- 카드 → 출금 통장 매핑·자동 예정 이체 (v1.9.0) */
+  function cardBrandOf(method, cardBillingDays) {
+    var key = '';
+    if (method) key = cardNameOf(method, cardBillingDays) || normalizeCardName(method);
+    if (!key) return '';
+    return String(key).replace(/\s+/g, '').replace(/카드$/, '');
+  }
+
+  function knownCardBrands(cardBillingDays, cfg) {
+    var set = { '신한': true, '롯데': true, '국민': true, '현대': true };
+    billingCardNames(cardBillingDays).forEach(function (name) {
+      var b = String(name).replace(/카드$/, '');
+      if (b) set[b] = true;
+    });
+    var cb = (cfg && cfg.cardBanks) || {};
+    Object.keys(cb).forEach(function (k) { if (k) set[String(k).replace(/카드$/, '')] = true; });
+    return set;
+  }
+
+  /* 카드 결제수단(method)에 매핑된 출금 통장 id.
+     ① 설정의 카드별 출금 통장 매핑 → ② 등록된 카드 계좌의 연결 출금 통장 →
+     ③ 이름으로 자동 찾기(신한·롯데 → 나영이카드+애들학원비 통장, 국민·현대 → 성태 카드 통장) */
+  function cardOutBankId(method, accounts, cfg, cardBillingDays) {
+    var brand = cardBrandOf(method, cardBillingDays);
+    if (!brand) return '';
+    var list = Array.isArray(accounts) ? accounts : [];
+    var banks = list.filter(function (a) { return a && normalizeAccountKind(a.kind) !== 'card'; });
+    if (!banks.length) return '';
+    var byId = {};
+    banks.forEach(function (b) { byId[b.id] = b; });
+    var c = normalizeLivingBudget(cfg);
+    var map = c.cardBanks || {};
+    var mapped = map[brand] || map[brand + '카드'] || '';
+    if (mapped && byId[mapped]) return mapped;
+    var cardNm = cardNameOf(method, cardBillingDays);
+    var cardAcc = null;
+    list.forEach(function (a) {
+      if (cardAcc || !a || normalizeAccountKind(a.kind) !== 'card') return;
+      if (normalizeCardName(a.name) === normalizeCardName(cardNm) ||
+          normalizeCardName(a.name) === normalizeCardName(method)) cardAcc = a;
+    });
+    if (cardAcc && cardAcc.linkedBankId && byId[cardAcc.linkedBankId]) return cardAcc.linkedBankId;
+    var wantName = DEFAULT_CARD_BANK_NAMES[brand];
+    if (wantName) {
+      var hit = null;
+      var wantNorm = normalizeCardName(wantName);
+      banks.forEach(function (b) { if (!hit && normalizeCardName(b.name) === wantNorm) hit = b; });
+      if (!hit && (brand === '신한' || brand === '롯데')) {
+        banks.forEach(function (b) { if (!hit && /나영이카드|애들학원비|학원비/.test(String(b.name || ''))) hit = b; });
+      }
+      if (!hit && (brand === '국민' || brand === '현대')) {
+        banks.forEach(function (b) { if (!hit && /성태/.test(String(b.name || ''))) hit = b; });
+      }
+      if (hit) return hit.id;
+    }
+    return '';
+  }
+
+  /* 지출 한 건이 자동 예정 이체 대상인지 — 생활비 카테고리 + 카드 결제 + 양수 금액.
+     고정지출·교육·보험·대출이자·예산 제외·예산 반영 안 함은 뺍니다. */
+  function autoTransferSpec(tx, opts) {
+    var o = opts || {};
+    if (!tx || tx.type !== 'expense') return null;
+    var cfg = normalizeLivingBudget(o.cfg);
+    if (cfg.cardAutoTransfer === false) return null;
+    var accounts = Array.isArray(o.accounts) ? o.accounts : [];
+    if (!accounts.length) return null;
+    var cat = tx.category || '기타';
+    if (cfg.categories.indexOf(cat) < 0) return null;
+    if (AUTO_TRANSFER_EXCLUDED_CATEGORIES.indexOf(cat) >= 0) return null;
+    if (tx.excludeFromBudget === true) return null;
+    if (tx.applyToBudget === false) return null;
+    var amount = num(tx.amount);
+    if (!(amount > 0)) return null;
+    var brand = cardBrandOf(tx.method, o.billingDays);
+    if (!brand) return null;
+    var isCard = accounts.some(function (a) { return a && normalizeAccountKind(a.kind) === 'card' && methodMatchesAccount(tx.method, a); });
+    if (!isCard && !knownCardBrands(o.billingDays, cfg)[brand]) return null;
+    var livingBank = findLivingBank(accounts, cfg);
+    if (!livingBank) return null;
+    var toBankId = cardOutBankId(tx.method, accounts, cfg, o.billingDays);
+    if (!toBankId || toBankId === livingBank.id) return null;
+    return {
+      from: livingBank.id,
+      to: toBankId,
+      amount: Math.abs(round(amount)),
+      date: String(tx.date || '').slice(0, 10),
+      memo: '카드값 · ' + (tx.memo || tx.category || '생활비')
+    };
+  }
+
+  function findAutoPlan(months, tx) {
+    var hit = null, hitYm = '';
+    if (!tx || !months) return hit;
+    Object.keys(months).forEach(function (k) {
+      var m = months[k];
+      if (!m) return;
+      (m.transferPlans || []).forEach(function (p) {
+        if (!p || hit) return;
+        if ((tx.autoTransferId && p.id === tx.autoTransferId) || (p.linkedTxId && String(p.linkedTxId) === String(tx.id))) {
+          hit = p; hitYm = k;
+        }
+      });
+    });
+    return hit ? { plan: hit, ym: hitYm } : null;
+  }
+
+  /* 카드 생활비 지출과 연결된 예정 이체를 만들거나 고치거나 지웁니다.
+     - 대상을 새로 만들면 pending 예정 이체(auto:true)를 그 달(지출 날짜의 달)에 넣습니다.
+     - 이미 연결된 pending 이체가 있으면 통장·금액·날짜를 맞추고, 달이 바뀌면 옮깁니다.
+     - 더 이상 대상이 아니거나 지출이 지워지면 pending 이체를 지웁니다. 이미 확정(done)한 이체는 건드리지 않습니다. */
+  function syncAutoTransfer(months, tx, opts) {
+    if (!months || !tx) return { action: 'none' };
+    var spec = autoTransferSpec(tx, opts);
+    var found = findAutoPlan(months, tx);
+    if (!spec) {
+      if (found && found.plan.status === 'pending') {
+        var fm = months[found.ym];
+        if (fm && Array.isArray(fm.transferPlans)) {
+          fm.transferPlans = fm.transferPlans.filter(function (p) { return p !== found.plan; });
+        }
+        delete tx.autoTransferId;
+        return { action: 'removed', plan: found.plan };
+      }
+      if (!found && tx.autoTransferId) delete tx.autoTransferId;
+      return { action: 'none' };
+    }
+    if (found) {
+      var p = found.plan;
+      if (p.status === 'pending') {
+        var targetYm = String(spec.date || '').slice(0, 7);
+        if (isYM(targetYm) && targetYm !== found.ym) {
+          var oldM = months[found.ym];
+          if (oldM && Array.isArray(oldM.transferPlans)) oldM.transferPlans = oldM.transferPlans.filter(function (x) { return x !== p; });
+          if (!months[targetYm]) months[targetYm] = emptyMonth(targetYm, 0);
+          if (!Array.isArray(months[targetYm].transferPlans)) months[targetYm].transferPlans = [];
+          months[targetYm].transferPlans.push(p);
+        }
+        p.from = spec.from; p.to = spec.to; p.amount = spec.amount; p.date = spec.date; p.memo = spec.memo;
+        p.auto = true; p.linkedTxId = String(tx.id);
+        tx.autoTransferId = p.id;
+        return { action: 'updated', plan: p };
+      }
+      /* 이미 확정(done)·건너뜀(skipped)한 줄은 그대로 두고 연결만 남깁니다 */
+      p.linkedTxId = p.linkedTxId || String(tx.id);
+      tx.autoTransferId = p.id;
+      return { action: 'kept', plan: p };
+    }
+    var dym = String(spec.date || '').slice(0, 7);
+    if (!isYM(dym)) return { action: 'none' };
+    if (!months[dym]) months[dym] = emptyMonth(dym, 0);
+    if (!Array.isArray(months[dym].transferPlans)) months[dym].transferPlans = [];
+    if (months[dym].transferPlans.some(function (x) { return x && x.id === ('auto-' + tx.id); })) {
+      return { action: 'none' };
+    }
+    var plan = {
+      id: 'auto-' + tx.id,
+      ruleId: '',
+      from: spec.from,
+      to: spec.to,
+      date: spec.date,
+      amount: spec.amount,
+      memo: spec.memo,
+      status: 'pending',
+      txId: '',
+      includeInSavings: false,
+      edited: false,
+      auto: true,
+      linkedTxId: String(tx.id)
+    };
+    months[dym].transferPlans.push(plan);
+    tx.autoTransferId = plan.id;
+    return { action: 'created', plan: plan };
+  }
+
+  /* 지출을 지울 때 — 연결된 pending 자동 예정 이체도 함께 지웁니다. 확정(done)한 이체는 그대로 둡니다. */
+  function removeAutoTransfer(months, tx) {
+    if (!months || !tx) return { action: 'none' };
+    var found = findAutoPlan(months, tx);
+    if (found && found.plan.status === 'pending') {
+      var fm = months[found.ym];
+      if (fm && Array.isArray(fm.transferPlans)) {
+        fm.transferPlans = fm.transferPlans.filter(function (p) { return p !== found.plan; });
+      }
+      return { action: 'removed', plan: found.plan };
+    }
+    return { action: 'none' };
+  }
+
+  /* ---------------------------------------------------------------- 계정 병합 (v1.9.0) */
+  /* 중복 계좌(fromId)를 남길 계좌(toId)로 합칩니다. 같은 구분(통장↔통장, 카드↔카드)끼리만.
+     기초 잔액·직접 입출금·이체(from/to)·수입(to)·환급 입금 계좌·카드 연결·선결제·결제수단 문자열·
+     생활비 통장 설정·카드 출금 통장 매핑까지 대상 계좌로 옮기고 원본 계좌를 지웁니다. */
+  function mergeAccounts(state, fromId, toId) {
+    var st = state;
+    if (!st || typeof st !== 'object') return { ok: false, reason: 'state' };
+    var accounts = Array.isArray(st.accounts) ? st.accounts : [];
+    var from = null, to = null;
+    accounts.forEach(function (a) {
+      if (!a) return;
+      if (a.id === fromId) from = a;
+      if (a.id === toId) to = a;
+    });
+    if (!from || !to || from === to) return { ok: false, reason: 'missing' };
+    if (normalizeAccountKind(from.kind) !== normalizeAccountKind(to.kind)) return { ok: false, reason: 'kind' };
+    var fromName = String(from.name || '').replace(/\s+/g, '').toLowerCase();
+    var fromNorm = normalizeCardName(from.name).toLowerCase();
+    var moved = { entries: 0, transfers: 0, incomes: 0, refunds: 0, expenses: 0, plans: 0, prepayments: 0, adjustments: 0 };
+
+    to.opening = num(to.opening) + num(from.opening);
+    /* 기초잔액 기준일은 더 이른 날짜(없으면 있는 쪽)를 씁니다 */
+    if (from.openingDate && (!to.openingDate || from.openingDate < to.openingDate)) to.openingDate = from.openingDate;
+    if (!Array.isArray(to.entries)) to.entries = [];
+    (from.entries || []).forEach(function (e) { if (e) { to.entries.push(e); moved.entries += 1; } });
+
+    var months = (st.months && typeof st.months === 'object') ? st.months : {};
+    Object.keys(months).forEach(function (k) {
+      var m = months[k];
+      if (!m) return;
+      (m.txs || []).forEach(function (t) {
+        if (!t) return;
+        if (t.type === 'transfer') {
+          if (String(t.from) === String(fromId)) { t.from = toId; moved.transfers += 1; }
+          if (String(t.to) === String(fromId)) { t.to = toId; moved.transfers += 1; }
+        }
+        if (String(t.to) === String(fromId)) { t.to = toId; moved.incomes += 1; }
+        if (String(t.refundAccountId) === String(fromId)) { t.refundAccountId = toId; moved.refunds += 1; }
+        if (t.type === 'expense' && t.method != null && String(t.method) !== '') {
+          if (methodMatchesAccount(t.method, from)) { t.method = to.name; moved.expenses += 1; }
+        }
+      });
+      (m.fixedGroups || []).forEach(function (g) {
+        (g && g.items || []).forEach(function (it) {
+          if (it && it.method != null && String(it.method) !== '' && methodMatchesAccount(it.method, from)) {
+            it.method = to.name; moved.expenses += 1;
+          }
+        });
+      });
+      (m.transferPlans || []).forEach(function (p) {
+        if (!p) return;
+        if (String(p.from) === String(fromId)) { p.from = toId; moved.plans += 1; }
+        if (String(p.to) === String(fromId)) { p.to = toId; moved.plans += 1; }
+      });
+    });
+
+    (accounts).forEach(function (a) {
+      if (!a) return;
+      if (a.kind === 'card') {
+        if (a.linkedBankId === fromId) a.linkedBankId = toId;
+        if (from.kind === 'card') {
+          if (!Array.isArray(a.adjustments)) a.adjustments = [];
+          (from.adjustments || []).forEach(function (x) { if (x) { a.adjustments.push(x); moved.adjustments += 1; } });
+          if (!Array.isArray(a.prepayments)) a.prepayments = [];
+          (from.prepayments || []).forEach(function (x) {
+            if (!x) return;
+            if (x.bankId === fromId) x.bankId = toId;
+            a.prepayments.push(x); moved.prepayments += 1;
+          });
+          if (!a.linkedBankId && from.linkedBankId) a.linkedBankId = from.linkedBankId;
+        } else {
+          (a.prepayments || []).forEach(function (x) { if (x && x.bankId === fromId) { x.bankId = toId; moved.prepayments += 1; } });
+        }
+      } else if (String(a.id) === String(toId)) {
+        if (typeof from.includeInSavings === 'boolean') a.includeInSavings = from.includeInSavings || a.includeInSavings;
+        if (from.isLoan) a.isLoan = true;
+      }
+    });
+    /* from 카드의 선결제는 to 카드로 옮겼으니 from 은 지웁니다. from 통장의 선결제는 위에서 bankId 를 바꿈 */
+    st.accounts = accounts.filter(function (a) { return a && a.id !== fromId; });
+
+    var lb = st.settings && st.settings.livingBudget;
+    if (lb) {
+      if (lb.bankAccountId === fromId) lb.bankAccountId = toId;
+      if (lb.cardBanks) {
+        Object.keys(lb.cardBanks).forEach(function (k) { if (lb.cardBanks[k] === fromId) lb.cardBanks[k] = toId; });
+      }
+    }
+    return { ok: true, state: st, moved: moved, from: from, to: to };
+  }
+
+  /* ---------------------------------------------------------------- 반복 이체 나누기 (v1.9.0) */
+  /* 합쳐진 반복 이체 하나(예: 청년도약 50만 + 학자금 3만)를 여러 규칙으로 나눕니다.
+     parts: [{ amount, memo, to? }] — from/day/startYm 은 원래 규칙을 따르고, 다음 달부터 새 규칙들의 예정이 생깁니다.
+     기존 규칙은 fromYm(기본: 이번 달)부터 해제하고, 이미 완료한 이체는 그대로 둡니다. */
+  function splitRecurringTransfer(state, ruleId, parts, fromYm) {
+    var st = state;
+    if (!st || !Array.isArray(st.recurringTransfers)) return { ok: false, reason: 'state' };
+    var rule = null;
+    st.recurringTransfers.forEach(function (r) { if (r && r.id === ruleId) rule = r; });
+    if (!rule) return { ok: false, reason: 'missing' };
+    var list = (Array.isArray(parts) ? parts : []).map(function (x) { return x || {}; })
+      .filter(function (x) { return num(x.amount) > 0; });
+    if (list.length < 2) return { ok: false, reason: 'parts' };
+    var start = isYM(fromYm) ? fromYm : (isYM(rule.startYm) ? rule.startYm : todayStr().slice(0, 7));
+    var newRules = list.map(function (x, i) {
+      var to = String(x.to || rule.to || '');
+      var amount = Math.abs(round(x.amount));
+      var memo = String(x.memo == null || x.memo === '' ? ((rule.memo || '반복 이체') + ' ' + (i + 1)) : x.memo);
+      var nr = {
+        id: uid('rec'),
+        from: String(x.from || rule.from || ''),
+        to: to,
+        amount: amount,
+        memo: memo,
+        day: rule.day,
+        startYm: start,
+        active: true,
+        includeInSavings: (x.includeInSavings == null ? (typeof rule.includeInSavings === 'boolean' ? rule.includeInSavings : false) : !!x.includeInSavings),
+        createdAt: Date.now()
+      };
+      return nr;
+    }).filter(function (r) { return r.from && r.to && r.from !== r.to && r.amount > 0; });
+    if (newRules.length < 2) return { ok: false, reason: 'parts' };
+    /* 원래 규칙은 그 달부터 해제(지난 달 이전 완료 기록 유지) */
+    rule.active = false;
+    removeRecurringRule(st.months, ruleId, start);
+    newRules.forEach(function (r) { st.recurringTransfers.push(r); });
+    backfillTransferPlans(st.months, st.recurringTransfers, start);
+    return { ok: true, rules: newRules, old: rule, fromYm: start };
+  }
+
+  /* ---------------------------------------------------------------- 은행 잔액 검산 (v1.9.0) */
+  /* 앱 잔액과 은행에서 확인한 실제 잔액의 차이, 그 원인 후보를 정리합니다.
+     actualBalance 를 주지 않으면 원인 목록과 내역 구분만 돌려줍니다. */
+  function accountBalanceBreakdown(acc, opts) {
+    var a = acc || {};
+    var o = opts || {};
+    var months = (o.months && typeof o.months === 'object') ? o.months : {};
+    var since = /^\d{4}-\d{2}-\d{2}$/.test(String(a.openingDate || '')) ? a.openingDate : '';
+    var entriesAll = Array.isArray(a.entries) ? a.entries : [];
+    var entriesIn = since ? entriesAll.filter(function (e) { return !e || !e.date || e.date >= since; }) : entriesAll;
+    var entriesBefore = since ? entriesAll.filter(function (e) { return e && e.date && e.date < since; }) : [];
+    var entrySum = entriesIn.reduce(function (s, e) { return s + num(e && e.amount); }, 0);
+
+    var transfersAll = [];
+    Object.keys(months).forEach(function (k) {
+      var m = months[k];
+      (m && m.txs || []).forEach(function (t) {
+        if (!t || t.type !== 'transfer') return;
+        if (String(t.from) === a.id || String(t.to) === a.id) transfersAll.push({ t: t, ym: k });
+      });
+    });
+    var transfersIn = since ? transfersAll.filter(function (x) { return String(x.t.date || '').slice(0, 10) >= since; }) : transfersAll;
+    var transfersBefore = since ? transfersAll.filter(function (x) { return String(x.t.date || '').slice(0, 10) < since; }) : [];
+    var transferSum = transfersIn.reduce(function (s, x) {
+      return s + (String(x.t.from) === a.id ? -num(x.t.amount) : num(x.t.amount));
+    }, 0);
+    var transfersBeforeSum = transfersBefore.reduce(function (s, x) {
+      return s + (String(x.t.from) === a.id ? -num(x.t.amount) : num(x.t.amount));
+    }, 0);
+
+    var incomeSum = 0;
+    Object.keys(months).forEach(function (k) {
+      var m = months[k];
+      (m && m.txs || []).forEach(function (t) {
+        if (!t || t.type !== 'income' || String(t.to) !== a.id) return;
+        if (since && String(t.date || '').slice(0, 10) < since) return;
+        incomeSum += num(t.amount);
+      });
+    });
+    var refundSum = accountRefunds(months, a.id, { since: since }).reduce(function (s, r) { return s + r.amount; }, 0);
+    var expSum = 0;
+    Object.keys(months).forEach(function (k) {
+      var m = months[k];
+      (m && m.txs || []).forEach(function (t) {
+        if (!t || t.type !== 'expense') return;
+        var amt = num(t.amount);
+        if (!(amt > 0)) return;
+        if (!methodMatchesAccount(t.method, a)) return;
+        if (since && String(t.date || '').slice(0, 10) < since) return;
+        expSum += amt;
+      });
+      (m && m.fixedGroups || []).forEach(function (g) {
+        (g && g.items || []).forEach(function (it) {
+          if (!it || it.kind === 'saving') return;
+          var amt = num(it.actual);
+          if (!(amt > 0)) return;
+          if (!methodMatchesAccount(it.method, a)) return;
+          var day = fixedDayOfMonth(it.day, k);
+          var dstr = day ? dateStr(k, day) : '';
+          if (since && (dstr ? dstr < since : k < since.slice(0, 7))) return;
+          expSum += amt;
+        });
+      });
+    });
+    var preIn = since ? bankPrepayments(o.accounts || [], a.id).filter(function (p) { return String(p.date || '').slice(0, 10) >= since; }) : bankPrepayments(o.accounts || [], a.id);
+    var preAll = bankPrepayments(o.accounts || [], a.id);
+    var prepaySum = preIn.reduce(function (s, p) { return s + p.amount; }, 0);
+    var prepayBefore = preAll.reduce(function (s, p) { return s + p.amount; }, 0) - prepaySum;
+
+    var appBalance = accountBalance(a, { months: months, accounts: o.accounts, cardUsage: o.cardUsage });
+
+    /* 아직 반영되지 않은 예정 이체(확인 전) — 이 통장에서 나가는 것/들어오는 것 */
+    var pendOut = 0, pendOutCount = 0, pendIn = 0, pendInCount = 0;
+    Object.keys(months).forEach(function (k) {
+      var m = months[k];
+      (m && m.transferPlans || []).forEach(function (p) {
+        if (!p || p.status !== 'pending') return;
+        if (String(p.from) === a.id) { pendOut += num(p.amount); pendOutCount += 1; }
+        else if (String(p.to) === a.id) { pendIn += num(p.amount); pendInCount += 1; }
+      });
+    });
+    /* 기초잔액 기준일 이전에 적힌 내역(잔액에서 빠짐) */
+    var beforeNet = entriesBefore.reduce(function (s, e) { return s + num(e.amount); }, 0) + transfersBeforeSum + prepayBefore;
+    /* 같은 계좌를 이름으로 쓴 지출인데 결제수단이 다른 이름이라 빠진 후보? 간단하게 —
+       고정지출 실지출이 0(미입력)인 항목 수, 결제수단이 이 통장 이름과 비슷한 미등록 지출 수 등은 생략 */
+
+    var actual = (o.actualBalance == null || o.actualBalance === '') ? null : num(o.actualBalance);
+    var diff = actual === null ? null : (actual - appBalance);
+    var causes = [];
+    if (pendOut) causes.push({ kind: 'pending-out', text: '아직 확정하지 않은 예정 이체 ' + pendOutCount + '건 (' + won(pendOut) + '원) — 통장에서 나갈 예정이지만 잔액에 아직 반영되지 않았어요', amount: -pendOut });
+    if (pendIn) causes.push({ kind: 'pending-in', text: '아직 확정하지 않은 예정 이체(받는 돈) ' + pendInCount + '건 (' + won(pendIn) + '원)', amount: pendIn });
+    if (entriesBefore.length || transfersBefore.length || prepayBefore) {
+      causes.push({ kind: 'before-opening-date', text: '기초잔액 기준일(' + since + ') 이전 내역 ' + (entriesBefore.length + transfersBefore.length) + '건이 잔액에서 빠져 있어요', amount: beforeNet });
+    }
+    if (o.accounts && o.accounts.some(function (c) { return c && c.kind === 'card' && c.linkedBankId === a.id; })) {
+      causes.push({ kind: 'card-bill', text: '연결된 카드가 있으면 카드 결제 예정액은 카드 탭에서 확인하세요' });
+    }
+    causes.push({ kind: 'unrecorded', text: '은행에서 실제로는 이체·출금·입금됐는데 앱에 기록하지 않은 건이 있는지 최근 입출금을 확인해 보세요' });
+    if (a.isLoan) causes.push({ kind: 'loan', text: '대출 원금 상환은 이체(대출 계좌로 보내기), 이자는 대출이자 지출로 기록해야 잔액이 맞아요' });
+
+    return {
+      opening: num(a.opening),
+      openingDate: since,
+      entries: entrySum,
+      entriesCount: entriesIn.length,
+      entriesBeforeCount: entriesBefore.length,
+      transfers: transferSum,
+      transfersCount: transfersIn.length,
+      transfersBeforeCount: transfersBefore.length,
+      income: incomeSum,
+      refunds: refundSum,
+      expenses: expSum,
+      prepayments: prepaySum,
+      pendingOut: pendOut, pendingOutCount: pendOutCount,
+      pendingIn: pendIn, pendingInCount: pendInCount,
+      appBalance: appBalance,
+      actualBalance: actual,
+      diff: diff,
+      causes: causes
+    };
+  }
+  function accountCheck(acc, opts) { return accountBalanceBreakdown(acc, opts); }
 
   /* ---------------------------------------------------------------- 캘린더 */
   function calendarMonth(month, opts) {
@@ -1618,10 +2361,11 @@
     var totals = { income: 0, expense: 0, fixed: 0, variable: 0, saving: 0, net: 0, transfer: 0, fixedRatio: 0 };
     for (var mo = 1; mo <= 12; mo++) {
       var key = ymKey(year, mo);
-      var month = months && months[key];
+      var exists = !!(months && months[key]);
+      var month = exists ? months[key] : { ym: key };
       var row = { ym: key, month: mo, income: 0, expense: 0, fixed: 0, variable: 0, saving: 0, net: 0, transfer: 0 };
-      if (month) {
-        var s = monthSummary(month);
+      if (exists) {
+        var s = monthSummary(month, months);
         row.income = s.totalIncome;
         row.expense = s.totalExpense;
         row.fixed = s.fixedActual;
@@ -1629,9 +2373,21 @@
         row.saving = s.saving;
         row.transfer = s.transferTotal;
         row.net = s.totalIncome - s.totalExpense;
-        categoryBreakdown(month).forEach(function (c) {
+        categoryBreakdown(month, months).forEach(function (c) {
           catMap[c.category] = (catMap[c.category] || 0) + c.amount;
         });
+      } else if (months) {
+        /* 달은 열려 있지 않지만 다른 달의 환급이 귀속월(attrYm)로 이 달을 가리키는 경우 */
+        var sx = monthSummary(month, months);
+        if (sx.totalExpense || sx.totalIncome) {
+          row.income = sx.totalIncome;
+          row.expense = sx.totalExpense;
+          row.variable = sx.variableExpense;
+          row.net = sx.totalIncome - sx.totalExpense;
+          categoryBreakdown(month, months).forEach(function (c) {
+            catMap[c.category] = (catMap[c.category] || 0) + c.amount;
+          });
+        }
       }
       rows.push(row);
       totals.income += row.income;
@@ -1651,9 +2407,21 @@
   }
 
   /* ---------------------------------------------------------------- 예비비·자산 */
+  /* 계좌의 기초잔액 기준일(openingDate) — 이 날짜 이전 거래는 잔액 계산에서 뺍니다. */
+  function accountSince(acc) {
+    var d = String((acc && acc.openingDate) || '').trim();
+    return /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : '';
+  }
+  function sinceDateOk(date, since) {
+    if (!since) return true;
+    var ds = String(date || '').slice(0, 10);
+    if (!ds) return true;
+    return ds >= since;
+  }
+
   /* 한 계좌에 들어오고 나간 이체를 모두 모읍니다.
-     보내는 곳(from)은 -, 받는 곳(to)은 + 로 잡습니다. */
-  function accountTransfers(months, accountId) {
+     보내는 곳(from)은 -, 받는 곳(to)은 + 로 잡습니다. since(기준일)를 주면 그 날 이전 이체는 뺍니다. */
+  function accountTransfers(months, accountId, since) {
     var id = String(accountId || '');
     var map = (months && typeof months === 'object') ? months : {};
     var out = [];
@@ -1665,10 +2433,12 @@
         var isIn = String(t.to) === id;
         var isOut = String(t.from) === id;
         if (!isIn && !isOut) return;
+        var date = String(t.date || '').slice(0, 10);
+        if (!sinceDateOk(date, since)) return;
         out.push({
           id: t.id,
           ym: key,
-          date: String(t.date || '').slice(0, 10),
+          date: date,
           memo: String(t.memo || ''),
           amount: num(t.amount),
           dir: isOut ? 'out' : 'in',
@@ -1681,15 +2451,15 @@
   }
 
   /* 이체로 인한 계좌 잔액 변화 합계 (받은 것 +, 보낸 것 -) */
-  function transferNet(months, accountId) {
-    return accountTransfers(months, accountId).reduce(function (s, t) {
+  function transferNet(months, accountId, since) {
+    return accountTransfers(months, accountId, since).reduce(function (s, t) {
       return s + (t.dir === 'in' ? t.amount : -t.amount);
     }, 0);
   }
 
   /* 한 통장으로 들어온 수입(income) 내역 — 입금 통장(to)이 이 계좌인 것만 날짜순으로 모읍니다.
      통장을 고르지 않은 수입은 어느 잔액에도 넣지 않습니다. */
-  function accountIncomes(months, accountId) {
+  function accountIncomes(months, accountId, since) {
     var id = String(accountId || '');
     var map = (months && typeof months === 'object') ? months : {};
     var out = [];
@@ -1699,10 +2469,12 @@
       (m.txs || []).forEach(function (t) {
         if (!t || t.type !== 'income') return;
         if (String(t.to || '') !== id) return;
+        var date = String(t.date || '').slice(0, 10);
+        if (!sinceDateOk(date, since)) return;
         out.push({
           id: t.id,
           ym: key,
-          date: String(t.date || '').slice(0, 10),
+          date: date,
           memo: String(t.memo || ''),
           category: String(t.category || ''),
           amount: num(t.amount),
@@ -1715,8 +2487,39 @@
   }
 
   /* 수입이 이 계좌 잔액에 더한 합계 */
-  function incomeNet(months, accountId) {
-    return accountIncomes(months, accountId).reduce(function (s, t) { return s + t.amount; }, 0);
+  function incomeNet(months, accountId, since) {
+    return accountIncomes(months, accountId, since).reduce(function (s, t) { return s + t.amount; }, 0);
+  }
+
+  /* 환급(마이너스 지출)이 입금된 통장 — refundAccountId 가 이 계좌인 환급을 모읍니다.
+     잔액은 실제 입금일(date) 기준으로 그 달에 + 됩니다(귀속월 attrYm 과 무관). */
+  function accountRefunds(months, accountId, opts) {
+    var id = String(accountId || '');
+    var map = (months && typeof months === 'object') ? months : {};
+    var since = (opts && opts.since) ? String(opts.since) : '';
+    var out = [];
+    if (!id) return out;
+    Object.keys(map).sort().forEach(function (key) {
+      var m = map[key] || {};
+      (m.txs || []).forEach(function (t) {
+        if (!t || t.type !== 'expense') return;
+        if (num(t.amount) >= 0) return;
+        if (String(t.refundAccountId || '') !== id) return;
+        var date = String(t.date || '').slice(0, 10);
+        if (!sinceDateOk(date, since)) return;
+        out.push({
+          id: t.id, ym: key, date: date, memo: String(t.memo || ''),
+          category: String(t.category || ''), amount: Math.abs(num(t.amount)),
+          dir: 'in', kind: 'refund', tx: t
+        });
+      });
+    });
+    return out;
+  }
+
+  /* 환급으로 이 계좌 잔액에 더해진 합계 (양수) */
+  function refundNet(months, accountId, since) {
+    return accountRefunds(months, accountId, { since: since }).reduce(function (s, r) { return s + r.amount; }, 0);
   }
 
   /* 결제수단 칸에 저장된 값이 이 계좌를 가리키는지 봅니다.
@@ -1738,11 +2541,14 @@
      - 고정지출은 날짜가 그 달 ‘매달 지출 일자’(말일 포함)이고, 지출일을 정하지 않은 항목은 '' 입니다.
      - 카드 계좌는 전월 사용분을 cardUsage로 따로 빼므로 여기서는 비웁니다(두 번 빼지 않도록).
      - 고정지출로 등록하면 일반 지출(m.txs)에서는 빠지므로(v1.6.16) 두 목록을 각각 모으면 겹치지 않습니다.
-     - 저축(kind === 'saving')은 지출이 아니라 저축이라 여기서 세지 않습니다. */
+     - 저축(kind === 'saving')은 지출이 아니라 저축이라 여기서 세지 않습니다.
+     - 환급(입금 계좌 refundAccountId 가 있는 마이너스 지출)은 accountRefunds 로 따로 더하므로 여기서 뺍니다(중복 방지).
+     - acc.openingDate(기초잔액 기준일)가 있으면 그 날 이전 지출은 뺍니다. */
   function accountExpenses(months, acc) {
     var a = (typeof acc === 'string') ? { name: acc } : (acc || {});
     var out = [];
     if (a.kind === 'card') return out;
+    var since = accountSince(a);
     var map = (months && typeof months === 'object') ? months : {};
     Object.keys(map).sort().forEach(function (key) {
       if (!isYM(key)) return;
@@ -1750,8 +2556,11 @@
       (m.txs || []).forEach(function (t) {
         if (!t || t.type !== 'expense') return;
         if (!methodMatchesAccount(t.method, a)) return;
+        if (num(t.amount) < 0 && String(t.refundAccountId || '')) return;
+        var d = String(t.date || '').slice(0, 10);
+        if (!sinceDateOk(d, since)) return;
         out.push({
-          id: t.id, ym: key, date: String(t.date || '').slice(0, 10),
+          id: t.id, ym: key, date: d,
           memo: String(t.memo || ''), category: String(t.category || ''),
           amount: num(t.amount), dir: 'out', kind: 'expense', fixed: false, tx: t
         });
@@ -1764,9 +2573,11 @@
           if (!(amt > 0)) return;
           if (!methodMatchesAccount(it.method, a)) return;
           var day = fixedDayOfMonth(it.day, key);
+          var fxDate = day ? dateStr(key, day) : '';
+          if (since && (fxDate ? fxDate < since : key < since.slice(0, 7))) return;
           out.push({
             id: it.id || ('fixed-' + key + '-' + idx),
-            ym: key, date: day ? dateStr(key, day) : '',
+            ym: key, date: fxDate,
             memo: String(it.name || ''), category: String(it.category || ''),
             amount: amt, dir: 'out', kind: 'expense', fixed: true,
             group: String(g.name || ''), item: it
@@ -1782,30 +2593,39 @@
     return accountExpenses(months, acc).reduce(function (s, e) { return s + e.amount; }, 0);
   }
 
-  /* 계좌의 모든 입출금 내역 — 직접 기록한 입출금(entry) + 이체 + 수입 입금 + 결제 지출 + 카드 선결제를 한 목록으로.
+  /* 계좌의 모든 입출금 내역 — 직접 기록한 입출금(entry) + 이체 + 수입 입금 + 환급 + 결제 지출 + 카드 선결제를 한 목록으로.
      금액은 통장 입장에서 + (들어옴) / - (나감) 이고, 최근 날짜가 먼저 옵니다.
-     accounts 를 넘기면 그 통장에서 카드로 나간 선결제도 함께 보여 줍니다. */
+     accounts 를 넘기면 그 통장에서 카드로 나간 선결제도 함께 보여 줍니다.
+     acc.openingDate(기초잔액 기준일)가 있으면 그 날 이전 내역은 목록에서도 뺍니다. */
   function accountMoves(acc, months, accounts) {
     var a = acc || {};
+    var since = accountSince(a);
     var out = [];
     (a.entries || []).forEach(function (e) {
+      if (!sinceDateOk(e.date, since)) return;
       var amt = num(e.amount);
       out.push({
         id: e.id, date: String(e.date || '').slice(0, 10), memo: String(e.memo || ''),
         amount: amt, kind: 'entry', dir: amt < 0 ? 'out' : 'in'
       });
     });
-    accountTransfers(months, a.id).forEach(function (t) {
+    accountTransfers(months, a.id, since).forEach(function (t) {
       out.push({
         id: t.id, ym: t.ym, date: t.date, memo: t.memo,
         amount: t.dir === 'in' ? t.amount : -t.amount,
         kind: 'transfer', dir: t.dir, other: t.other
       });
     });
-    accountIncomes(months, a.id).forEach(function (t) {
+    accountIncomes(months, a.id, since).forEach(function (t) {
       out.push({
         id: t.id, ym: t.ym, date: t.date, memo: t.memo,
         category: t.category, amount: t.amount, kind: 'income', dir: 'in'
+      });
+    });
+    accountRefunds(months, a.id, { since: since }).forEach(function (r) {
+      out.push({
+        id: r.id, ym: r.ym, date: r.date, memo: r.memo || ('환급 · ' + (r.category || '')),
+        category: r.category, amount: r.amount, kind: 'refund', dir: 'in'
       });
     });
     /* 결제수단으로 통장에서 나간 지출 — 잔액에서 빠지는 것과 같은 금액을 -로 보여 줍니다 */
@@ -1818,6 +2638,7 @@
     /* 카드 선결제 — 통장에서 카드로 미리 넣은 돈 */
     if (accounts && a.kind !== 'card') {
       bankPrepayments(accounts, a.id).forEach(function (p) {
+        if (!sinceDateOk(p.date, since)) return;
         out.push({
           id: p.id, date: p.date, memo: p.memo || ('선결제 · ' + p.cardName),
           amount: -p.amount, kind: 'prepay', dir: 'out', cardId: p.cardId, cardName: p.cardName
@@ -1832,22 +2653,34 @@
     return out;
   }
 
-  /* 계좌 잔액 = 기초 잔액 + 직접 기록한 입출금 + 이체(-/+) + 그 통장으로 들어온 수입(+) - 그 통장으로 결제한 지출(-)
+  /* 계좌 잔액 = 기초 잔액 + 직접 기록한 입출금 + 이체(-/+) + 그 통장으로 들어온 수입(+) + 환급(+) - 그 통장으로 결제한 지출(-)
      opts.months 를 주면 그 달들에 담긴 이체·수입·결제 지출 내역을 함께 셉니다.
      opts.cardUsage 를 주면 카드 계좌에서 그 금액(전월 사용분 = 이번 달 결제 예정)을 빼서 보여 줍니다.
-     카드 계좌는 결제 예정액(cardUsage)으로 이미 빼므로 결제 지출을 또 빼지 않습니다. */
+     카드 계좌는 결제 예정액(cardUsage)으로 이미 빼므로 결제 지출을 또 빼지 않습니다.
+     acc.openingDate(기초잔액 기준일)가 있으면 그 날 이전 내역은 계산에서 빼고, 그 날의 잔액을 기초 잔액으로 봅니다. */
   function accountBalance(acc, opts) {
     var a = acc || {};
     var o = opts || {};
+    var since = accountSince(a);
     var bal = num(a.opening);
-    bal += (a.entries || []).reduce(function (s, e) { return s + num(e.amount); }, 0);
+    bal += (a.entries || []).reduce(function (s, e) {
+      if (!sinceDateOk(e && e.date, since)) return s;
+      return s + num(e && e.amount);
+    }, 0);
     if (o.months) {
-      bal += transferNet(o.months, a.id);
-      bal += incomeNet(o.months, a.id);
-      if (a.kind !== 'card') bal -= expenseNet(o.months, a);
+      bal += transferNet(o.months, a.id, since);
+      bal += incomeNet(o.months, a.id, since);
+      if (a.kind !== 'card') {
+        bal -= expenseNet(o.months, a);
+        bal += refundNet(o.months, a.id, since);
+      }
     }
     /* 카드 선결제로 그 통장에서 나간 돈 */
-    if (o.accounts && a.kind !== 'card') bal -= prepayNet(o.accounts, a.id);
+    if (o.accounts && a.kind !== 'card') {
+      var pre = bankPrepayments(o.accounts, a.id);
+      if (since) pre = pre.filter(function (p) { return sinceDateOk(p.date, since); });
+      bal -= pre.reduce(function (s, p) { return s + p.amount; }, 0);
+    }
     if (o.cardUsage) bal -= Math.abs(num(o.cardUsage));
     return bal;
   }
@@ -1859,22 +2692,30 @@
   function accountSeries(acc, opts) {
     var a = acc || {};
     var o = opts || {};
-    var moves = (a.entries || []).map(function (e) {
+    var since = accountSince(a);
+    var moves = (a.entries || []).filter(function (e) { return sinceDateOk(e && e.date, since); }).map(function (e) {
       return { date: String(e.date || '').slice(0, 10), amount: num(e.amount), memo: e.memo };
     });
     if (o.months) {
-      accountTransfers(o.months, a.id).forEach(function (t) {
+      accountTransfers(o.months, a.id, since).forEach(function (t) {
         moves.push({
           date: t.date,
           amount: t.dir === 'in' ? t.amount : -t.amount,
           memo: '이체 ' + (t.dir === 'in' ? '받음' : '보냄') + (t.memo ? ' · ' + t.memo : '')
         });
       });
-      accountIncomes(o.months, a.id).forEach(function (t) {
+      accountIncomes(o.months, a.id, since).forEach(function (t) {
         moves.push({
           date: t.date,
           amount: t.amount,
           memo: '수입' + (t.memo ? ' · ' + t.memo : (t.category ? ' · ' + t.category : ''))
+        });
+      });
+      accountRefunds(o.months, a.id, { since: since }).forEach(function (r) {
+        moves.push({
+          date: r.date,
+          amount: r.amount,
+          memo: '환급' + (r.memo ? ' · ' + r.memo : (r.category ? ' · ' + r.category : ''))
         });
       });
       accountExpenses(o.months, a).forEach(function (e) {
@@ -1887,12 +2728,13 @@
     }
     if (o.accounts && a.kind !== 'card') {
       bankPrepayments(o.accounts, a.id).forEach(function (p) {
+        if (!sinceDateOk(p.date, since)) return;
         moves.push({ date: p.date, amount: -p.amount, memo: '선결제 · ' + (p.cardName || '카드') });
       });
     }
     moves.sort(function (x, y) { return String(x.date).localeCompare(String(y.date)); });
     var bal = num(a.opening);
-    var series = [{ date: '', balance: bal }];
+    var series = [{ date: since || '', balance: bal }];
     moves.forEach(function (m) {
       bal += num(m.amount);
       series.push({ date: m.date, balance: bal, memo: m.memo });
@@ -2836,13 +3678,39 @@
     clearDataKeepCards: clearDataKeepCards,
     resetKeepFixedExpected: resetKeepFixedExpected,
     DEFAULT_LIVING_CATEGORIES: DEFAULT_LIVING_CATEGORIES,
+    DEFAULT_CARD_BANK_NAMES: DEFAULT_CARD_BANK_NAMES,
+    AUTO_TRANSFER_EXCLUDED_CATEGORIES: AUTO_TRANSFER_EXCLUDED_CATEGORIES,
     defaultLivingBudget: defaultLivingBudget,
     normalizeLivingBudget: normalizeLivingBudget,
+    defaultHousingGoal: defaultHousingGoal,
+    normalizeHousingGoal: normalizeHousingGoal,
+    housingGoalProgress: housingGoalProgress,
     isKoreanHoliday: isKoreanHoliday,
     isWeightedDay: isWeightedDay,
     findLivingBank: findLivingBank,
     livingExpenseStats: livingExpenseStats,
     livingDailyPlan: livingDailyPlan,
+    txEffectiveYm: txEffectiveYm,
+    effectiveMonth: effectiveMonth,
+    appliesToLivingBudget: appliesToLivingBudget,
+    pendingAutoTransfers: pendingAutoTransfers,
+    pendingOutTotal: pendingOutTotal,
+    defaultAccountIncludeInSavings: defaultAccountIncludeInSavings,
+    isSavingsAccount: isSavingsAccount,
+    savingsAccountsTotal: savingsAccountsTotal,
+    cardBrandOf: cardBrandOf,
+    knownCardBrands: knownCardBrands,
+    cardOutBankId: cardOutBankId,
+    autoTransferSpec: autoTransferSpec,
+    syncAutoTransfer: syncAutoTransfer,
+    removeAutoTransfer: removeAutoTransfer,
+    mergeAccounts: mergeAccounts,
+    splitRecurringTransfer: splitRecurringTransfer,
+    accountBalanceBreakdown: accountBalanceBreakdown,
+    accountCheck: accountCheck,
+    accountRefunds: accountRefunds,
+    refundNet: refundNet,
+    accountSince: accountSince,
     sampleState: sampleState
   };
   return API;

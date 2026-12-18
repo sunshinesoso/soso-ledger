@@ -441,6 +441,8 @@
     var settings = Object.assign({}, s.settings || {});
     delete settings.cloud;
     delete settings.geminiKey;
+    /* 기기 내부 마이그레이션 표시 — 비교에는 넣지 않습니다 */
+    delete settings.catV19;
     /* 카테고리 관리(v1.6.15) 이전에 올린 클라우드 기록에는 카테고리 목록이 없습니다.
        그때는 기본 목록(구독 포함)을 쓰던 것과 같은 상태라, 없으면 기본 목록으로 보고 비교합니다.
        사용자가 카테고리를 추가·삭제하면 그때부터 값이 달라져 정상적으로 다른 기록이 됩니다. */
@@ -450,6 +452,10 @@
     delete settings.livingBudget;
     if (core && core.normalizeLivingBudget) {
       settings.livingBudget = core.normalizeLivingBudget(lbRaw);
+    }
+    /* 주택자금 목표(v1.9.0) — 없던 기록도 기본값(0)으로 보고 같게 비교합니다 */
+    if (core && core.normalizeHousingGoal) {
+      settings.housingGoal = core.normalizeHousingGoal(settings.housingGoal);
     }
     /* 앱 잠금이 없던 시절(v1.6.3 이전)에 올린 클라우드 기록도 ‘잠금은 꺼짐’으로 보고
        같은 내용인지 비교합니다 — 잠금을 추가했다는 이유로 다르다고 판단하지 않도록. */
@@ -485,6 +491,10 @@
       billDays[name] = billDay(extra[name]);
     });
     settings.cardBillingDays = billDays;
+    /* 설정 칸의 순서는 저장 시점마다 달라질 수 있어(정리·이전으로 키가 다시 붙는 경우) 이름 순으로 맞춰 비교합니다. */
+    var sortedSettings = {};
+    Object.keys(settings).sort().forEach(function (k) { sortedSettings[k] = settings[k]; });
+    settings = sortedSettings;
     /* 계좌 구분(kind)이 없던 시절(v1.6.6 이전)에 올린 클라우드 기록은 '통장'으로 보고 비교합니다 —
        구분 칸을 추가했다는 이유로 다르다고 판단하지 않도록.
        카드의 연결 통장·청구할인·선결제(v1.7.0)는 값이 있을 때만 넣어, 없던 기록과도 같게 비교합니다. */
@@ -500,6 +510,12 @@
       };
       var core0 = root.SosoCore;
       if (o.linkedBankId) out.linkedBankId = String(o.linkedBankId);
+      /* v1.9.0 계좌 옵션 — 없던 기록은 기본값으로 보고, 기본과 다를 때만 비교에 넣습니다 */
+      if (o.openingDate && /^\d{4}-\d{2}-\d{2}$/.test(String(o.openingDate))) out.openingDate = String(o.openingDate);
+      if (o.isLoan) out.isLoan = true;
+      var incSavDefault = (core0 && core0.defaultAccountIncludeInSavings) ? core0.defaultAccountIncludeInSavings(o.name) : false;
+      var incSav = (typeof o.includeInSavings === 'boolean') ? o.includeInSavings : incSavDefault;
+      if (incSav !== incSavDefault) out.includeInSavings = incSav;
       var adj = (core0 && core0.normalizeAdjustments) ? core0.normalizeAdjustments(o.adjustments) : [];
       if (adj.length) {
         out.adjustments = adj.map(function (x) { return { id: x.id, ym: x.ym, amount: x.amount, memo: x.memo }; })
@@ -529,12 +545,15 @@
       var plans = (core && core.normalizeTransferPlans) ? core.normalizeTransferPlans(m.transferPlans) : [];
       if (plans.length) {
         months[k].transferPlans = plans.map(function (p) {
-          return {
+          var po = {
             id: p.id, ruleId: p.ruleId, from: p.from, to: p.to, date: p.date,
             amount: p.amount, memo: p.memo, status: p.status, txId: p.txId,
             includeInSavings: !!p.includeInSavings,
             edited: !!p.edited
           };
+          if (p.auto) po.auto = true;
+          if (p.linkedTxId) po.linkedTxId = p.linkedTxId;
+          return po;
         }).sort(function (x, y) { return String(x.id).localeCompare(String(y.id)); });
       }
     });

@@ -823,7 +823,8 @@
     eq('빠른 입력: 카테고리 이름은 프리셋 아님', C.quickPresetFor('구독'), null);
 
     /* ---------------------------------------------------- 카테고리 관리 (v1.6.15) */
-    eq('카테고리 기본: 지출 15개', C.EXPENSE_CATEGORIES.length, 15);
+    eq('카테고리 기본: 지출 16개', C.EXPENSE_CATEGORIES.length, 16);
+    ok('카테고리 기본: 대출이자 포함 (v1.9.0)', C.EXPENSE_CATEGORIES.indexOf('대출이자') >= 0);
     ok('카테고리 기본: 구독 포함', C.EXPENSE_CATEGORIES.indexOf('구독') >= 0);
     eq('카테고리 기본: 구독은 저축 뒤·기타 앞', C.EXPENSE_CATEGORIES.slice(-3), ['저축', '구독', '기타']);
     eq('카테고리 기본: 수입 4개(기타수입 마지막)', C.INCOME_CATEGORIES, ['급여', '부수입', '이자', '기타수입']);
@@ -832,10 +833,12 @@
     eq('예전 기록: 카테고리 필드가 없으면 기본 목록(구독 포함)', legacyState.settings.expenseCategories, C.EXPENSE_CATEGORIES);
     eq('예전 기록: 수입도 기본 목록', legacyState.settings.incomeCategories, C.INCOME_CATEGORIES);
     var noSubState = C.normalizeState({ settings: { expenseCategories: ['식비', '생필품', '기타'] }, months: {} });
-    eq('지운 구독은 다시 넣지 않음', noSubState.settings.expenseCategories, ['식비', '생필품', '기타']);
+    eq('지운 구독은 다시 넣지 않음 (v1.9.0 대출이자만 한 번 추가)', noSubState.settings.expenseCategories, ['식비', '생필품', '대출이자', '기타']);
     eq('기타는 늘 마지막으로 정리',
       C.normalizeState({ settings: { expenseCategories: ['기타', '식비'] }, months: {} }).settings.expenseCategories,
-      ['식비', '기타']);
+      ['식비', '대출이자', '기타']);
+    var loanDeleted = C.normalizeState({ settings: { catV19: true, expenseCategories: ['식비', '기타'] }, months: {} });
+    eq('한 번 정리한 뒤에는 대출이자를 지워도 다시 넣지 않음', loanDeleted.settings.expenseCategories, ['식비', '기타']);
     eq('카테고리 목록: 중복·예약 이름 제거',
       C.normalizeCategoryList(['식비', '식비', '이체', '고정지출', '전체', '기타'], C.EXPENSE_CATEGORIES, '기타'),
       ['식비', '기타']);
@@ -2561,7 +2564,8 @@
   function runLivingBudgetTests() {
     var C = root.SosoCore;
     var def = C.defaultLivingBudget();
-    eq('생활비 기본 모드 balance', def.mode, 'balance');
+    eq('생활비 기본 모드 budget (v1.9.0)', def.mode, 'budget');
+    eq('생활비 기본 카드 자동 이체 켜짐', def.cardAutoTransfer, true);
     eq('생활비 기본 배수 1.5', def.weekendMultiplier, 1.5);
     eq('생활비 기본 카테고리 4개', def.categories.join(','), '식비,생필품,의료,의류·미용');
     ok('성탄절 공휴일 판정', C.isKoreanHoliday('2026-12-25'));
@@ -2637,6 +2641,512 @@
     eq('지난 달(2026-11) 남은 일수 0일', planNov.remDays, 0);
   }
 
+  /* ================================================================ v1.9.0 전면 개편 테스트 (1~6)
+     생활비 일일 예산(월 예산 기준·환급·귀속월·가중일수·카드 자동 예정 이체), 계정 정합성·주의 항목을 점검합니다. */
+  function runV190LivingTests() {
+    var C = root.SosoCore;
+
+    /* --- 기본값·마이그레이션 */
+    var def = C.defaultLivingBudget();
+    eq('v190 생활비 기본 모드 budget', def.mode, 'budget');
+    eq('v190 생활비 기본 카드자동예정 켜짐', def.cardAutoTransfer, true);
+    eq('v190 생활비 설정: v2 없는 balance 는 budget 으로 이전', C.normalizeLivingBudget({ mode: 'balance' }).mode, 'budget');
+    eq('v190 생활비 설정: v2 있는 balance 는 그대로', C.normalizeLivingBudget({ mode: 'balance', v2: true }).mode, 'balance');
+    eq('v190 생활비 설정: 카드 매핑 정리', C.normalizeLivingBudget({ cardBanks: { '신한카드': 'b1', '국민': 'b2' } }).cardBanks, { '신한': 'b1', '국민': 'b2' });
+
+    /* --- 가중일수: 평일 1, 주말·공휴일 1.5, 공휴일 배수 ON/OFF */
+    ok('v190 가중일수: 평일 금요일 1배', !C.isWeightedDay('2026-12-18', { useHolidays: true }));
+    ok('v190 가중일수: 주말 토요일 1.5배', C.isWeightedDay('2026-12-19', { useHolidays: true }));
+    ok('v190 가중일수: 성탄절 공휴일 ON', C.isWeightedDay('2026-12-25', { useHolidays: true }));
+    ok('v190 가중일수: 성탄절 공휴일 OFF', !C.isWeightedDay('2026-12-25', { useHolidays: false }));
+
+    var st = C.normalizeState({
+      settings: { livingBudget: { monthlyBudget: 1000000, weekendMultiplier: 1.5, useHolidays: true } },
+      accounts: [{ id: 'b1', name: '생활비 통장', opening: 600000, entries: [] }],
+      months: {
+        '2026-12': {
+          ym: '2026-12',
+          txs: [
+            { id: 'a1', date: '2026-12-01', type: 'expense', category: '식비', amount: 100000, method: '국민카드' },
+            { id: 'a2', date: '2026-12-10', type: 'expense', category: '식비', amount: 50000, method: '생활비 통장' },
+            { id: 'a3', date: '2026-12-10', type: 'expense', category: '교육', amount: 200000, method: '국민카드' },
+            { id: 'a4', date: '2026-12-15', type: 'expense', category: '생필품', amount: 20000, method: '신한카드' },
+            { id: 'a5', date: '2026-12-15', type: 'expense', category: '식비', amount: 10000, method: '국민카드' }
+          ]
+        }
+      }
+    });
+    var plan = C.livingDailyPlan(st.months['2026-12'], st, '2026-12-15');
+    eq('v190 기본 모드 budget', plan.mode, 'budget');
+    eq('v190 생활비 카테고리 합계(교육 제외)', plan.stats.spentTotal, 180000);
+    eq('v190 어제까지 순지출', plan.stats.spentBeforeToday, 150000);
+    eq('v190 오늘 쓴 금액', plan.stats.spentToday, 30000);
+    eq('v190 월 예산 남은 금액', plan.remainingPool, 820000);
+    eq('v190 12월 전체 가중일수 35.5', plan.totalMonthWeight, 35.5);
+    eq('v190 12/15부터 남은 가중일수 19.5', plan.remWeight, 19.5);
+    var expectTodayBudget = Math.round((1000000 - 150000) / 19.5);
+    eq('v190 오늘 예산 = (월예산 − 어제까지 순지출) ÷ 남은 가중일수', plan.todayBudget, expectTodayBudget);
+    eq('v190 오늘 남은 금액 = 오늘 예산 − 오늘 지출', plan.todayRemaining, expectTodayBudget - 30000);
+    eq('v190 오늘 예산에는 오늘 지출이 안 들어감(이중 차감 금지)', plan.todayBudget, Math.round(850000 / 19.5));
+
+    /* --- 오늘 지출이 늘어도 오늘 예산은 그대로 */
+    var st2 = JSON.parse(JSON.stringify(st));
+    st2.months['2026-12'].txs.push({ id: 'a6', date: '2026-12-15', type: 'expense', category: '식비', amount: 20000, method: '국민카드' });
+    var plan2 = C.livingDailyPlan(st2.months['2026-12'], st2, '2026-12-15');
+    eq('v190 오늘 더 써도 오늘 예산 불변', plan2.todayBudget, expectTodayBudget);
+    eq('v190 오늘 더 쓰면 오늘 남은 금액만 줄어듦', plan2.todayRemaining, expectTodayBudget - 50000);
+
+    /* --- 공휴일 배수 OFF면 성탄절은 평일 1배 */
+    var stH = JSON.parse(JSON.stringify(st));
+    stH.settings.livingBudget.useHolidays = false;
+    var planH = C.livingDailyPlan(stH.months['2026-12'], stH, '2026-12-15');
+    eq('v190 공휴일 배수 OFF: 월 가중일수 35.0', planH.totalMonthWeight, 35);
+
+    /* --- 카테고리별 순지출 0원 바닥: 환급이 다른 카테고리와 상쇄하지 않음 */
+    var stFloor = C.normalizeState({
+      settings: { livingBudget: { monthlyBudget: 1000000 } },
+      months: {
+        '2026-12': {
+          ym: '2026-12',
+          txs: [
+            { id: 'f1', date: '2026-12-03', type: 'expense', category: '식비', amount: 30000, method: '국민카드' },
+            { id: 'f2', date: '2026-12-05', type: 'expense', category: '식비', amount: -50000, method: '국민카드' },
+            { id: 'f3', date: '2026-12-06', type: 'expense', category: '생필품', amount: 20000, method: '국민카드' }
+          ]
+        }
+      }
+    });
+    var planF = C.livingDailyPlan(stFloor.months['2026-12'], stFloor, '2026-12-10');
+    eq('v190 식비 순지출은 -20,000 (raw)', planF.stats.byCategory['식비'], -20000);
+    eq('v190 한도 계산에서 식비는 0원 바닥', planF.stats.clampedByCategory['식비'], 0);
+    eq('v190 생필품 20,000 은 그대로 남아 상쇄 안 됨', planF.stats.spentTotal, 20000);
+    eq('v190 0원 바닥으로 남은 예산 980,000', planF.remainingPool, 980000);
+
+    /* --- 환급: 입금 계좌·귀속월·생활비 예산 반영 */
+    var stRef = C.normalizeState({
+      settings: { livingBudget: { monthlyBudget: 1000000 } },
+      accounts: [
+        { id: 'lb', name: '생활비 통장', opening: 500000, entries: [] },
+        { id: 'sv', name: '저축 통장', opening: 100000, entries: [] }
+      ],
+      months: {
+        '2026-12': {
+          ym: '2026-12',
+          txs: [
+            { id: 'e1', date: '2026-12-03', type: 'expense', category: '식비', amount: 50000, method: '국민카드' },
+            /* 환급 A: 귀속월 12월, 생활비 예산 반영 → 12월 식비에서 차감, 입금 계좌(생활비 통장)는 실제 입금일(12월)에 + */
+            { id: 'rf1', date: '2026-12-20', type: 'expense', category: '식비', amount: -10000, method: '국민카드', refundAccountId: 'lb', attrYm: '2026-12' },
+            /* 환급 B: 귀속월 12월, 예산 반영 안 함 → 통계(순부담)에만 반영, 한도엔 안 넣음, 입금 계좌(저축 통장)는 + */
+            { id: 'rf2', date: '2026-12-21', type: 'expense', category: '식비', amount: -5000, method: '국민카드', refundAccountId: 'sv', attrYm: '2026-12', applyToBudget: false },
+            /* 환급 C: 다음 해 1월 입금이지만 귀속월 12월 → 12월 통계에 들어가고 잔액은 1월 통장에 + */
+            { id: 'rf3', date: '2027-01-05', type: 'expense', category: '생필품', amount: -3000, method: '국민카드', refundAccountId: 'lb', attrYm: '2026-12' }
+          ]
+        },
+        '2027-01': { ym: '2027-01', txs: [] }
+      }
+    });
+    var planR = C.livingDailyPlan(stRef.months['2026-12'], stRef, '2026-12-22');
+    eq('v190 한도 반영 환급만 차감: 식비 50,000 − 10,000 = 40,000', planR.stats.byCategory['식비'], 40000);
+    eq('v190 생필품: 1월 입금분도 귀속월 12월에 차감 −3,000 → 0원 바닥', planR.stats.byCategory['생필품'], -3000);
+    eq('v190 한도 지출 합계 = 40,000 (생필품 바닥 0)', planR.stats.spentTotal, 40000);
+    eq('v190 카테고리 통계(순부담)에는 예산 반영 안 한 환급도 들어감', planR.stats.byCategoryAll['식비'], 35000);
+    eq('v190 귀속월 덕분에 1월 통계는 0', C.livingExpenseStats(stRef.months['2027-01'], stRef.settings.livingBudget, '2027-01-10', stRef.months).spentTotal, 0);
+    eq('v190 12월 월 요약(귀속월 반영): 변동지출 32,000 (50,000 − 10,000 − 5,000 − 3,000)', C.monthSummary(stRef.months['2026-12'], stRef.months).variableExpense, 32000);
+    eq('v190 1월 월 요약: 변동지출 0 (귀속월 반영)', C.monthSummary(stRef.months['2027-01'], stRef.months).variableExpense, 0);
+    eq('v190 12월 카테고리 통계: 식비 35,000',
+      C.categoryBreakdown(stRef.months['2026-12'], stRef.months).filter(function (c) { return c.category === '식비'; })[0].amount, 35000);
+    eq('v190 입금 계좌 잔액: 생활비 통장 500,000 + 10,000 (12월) + 3,000 (1월 입금) = 513,000',
+      C.accountBalance(stRef.accounts[0], { months: stRef.months, accounts: stRef.accounts }), 513000);
+    eq('v190 입금 계좌 잔액: 저축 통장 100,000 + 5,000', C.accountBalance(stRef.accounts[1], { months: stRef.months, accounts: stRef.accounts }), 105000);
+    eq('v190 환급은 결제수단 통장 잔액과 중복 계산 안 함(생활비 통장 = refundAccountId 뿐)', C.accountRefunds(stRef.months, 'lb').length, 2);
+
+    /* --- 일회성 태그: 평균 계산에서 제외 */
+    var stOne = C.normalizeState({
+      settings: { livingBudget: { monthlyBudget: 1000000 } },
+      months: {
+        '2026-12': {
+          ym: '2026-12',
+          txs: [
+            { id: 'o1', date: '2026-12-02', type: 'expense', category: '식비', amount: 30000, method: '국민카드' },
+            { id: 'o2', date: '2026-12-03', type: 'expense', category: '식비', amount: 150000, method: '국민카드', oneTime: true }
+          ]
+        }
+      }
+    });
+    var planO = C.livingDailyPlan(stOne.months['2026-12'], stOne, '2026-12-15');
+    eq('v190 일회성 합계', planO.stats.oneTimeTotal, 150000);
+    eq('v190 일회성은 한도 지출에는 들어감', planO.stats.spentTotal, 180000);
+    eq('v190 일평균: 일회성 빼고 30,000 ÷ 15일 = 2,000', planO.stats.avgDailyExclOneTime, 2000);
+
+    /* --- 검산(통장 잔액 기준): 잔액 − 아직 안 옮긴 카드 예정 이체, 큰 차이 경고 */
+    var stChk = C.normalizeState({
+      settings: { livingBudget: { monthlyBudget: 1000000, v2: true } },
+      accounts: [{ id: 'lb', name: '생활비 통장', opening: 600000, entries: [] }],
+      months: {
+        '2026-12': {
+          ym: '2026-12',
+          txs: [
+            { id: 'c1', date: '2026-12-05', type: 'expense', category: '식비', amount: 100000, method: '국민카드' },
+            { id: 'c2', date: '2026-12-15', type: 'expense', category: '식비', amount: 30000, method: '국민카드' }
+          ],
+          transferPlans: [
+            { id: 'auto-x', from: 'lb', to: 'cardbank', date: '2026-12-20', amount: 50000, status: 'pending', auto: true, linkedTxId: 'c1' }
+          ]
+        }
+      }
+    });
+    var planC = C.livingDailyPlan(stChk.months['2026-12'], stChk, '2026-12-15');
+    eq('v190 검산: 아직 안 옮긴 카드 예정 이체 합계', planC.pendingCardOut, 50000);
+    eq('v190 검산: 통장 잔액 − 예정 이체', planC.bankAvailable, 550000);
+    eq('v190 검산: 월 예산 기준 남은 금액 870,000', planC.budgetRemaining, 870000);
+    eq('v190 검산: 차이 = 550,000 − 870,000', planC.balanceGap, -320000);
+    ok('v190 검산: 차이가 크면 경고', planC.largeGap === true && planC.balanceCheck.largeGap === true, planC.balanceCheck);
+
+    stChk.settings.livingBudget = C.normalizeLivingBudget({ monthlyBudget: 1000000, mode: 'balance', v2: true });
+    var planCb = C.livingDailyPlan(stChk.months['2026-12'], stChk, '2026-12-15');
+    eq('v190 통장 잔액 기준 모드', planCb.mode, 'balance');
+    eq('v190 통장 잔액 기준 남은 돈 = 잔액 − 예정 이체', planCb.remainingPool, 550000);
+    eq('v190 통장 기준 오늘 예산 = (550,000 + 오늘 지출 30,000) ÷ 19.5', planCb.todayBudget, Math.round(580000 / 19.5));
+    eq('v190 통장 기준 오늘 남은 금액', planCb.todayRemaining, Math.round(580000 / 19.5) - 30000);
+
+    /* --- 왼쪽 그대로: 기준 미달이 아닌 검산 여유 (작은 차이) 는 경고 없음 */
+    var stSmall = JSON.parse(JSON.stringify(stChk));
+    stSmall.accounts[0].opening = 890000;
+    stSmall.months['2026-12'].transferPlans = [];
+    var planS = C.livingDailyPlan(stSmall.months['2026-12'], stSmall, '2026-12-15');
+    eq('v190 검산: 작은 차이 20,000', planS.balanceGap, 20000);
+    ok('v190 검산: 작은 차이는 경고 없음', planS.largeGap === false, planS.balanceCheck);
+  }
+
+  function runV190RefundAutoTests() {
+    var C = root.SosoCore;
+
+    /* --- normalizeTx: 환급 필드 보존, 기본값(반영 true)은 필드를 만들지 않음 */
+    var m = C.normalizeMonth('2026-12', {
+      txs: [
+        { id: 'r1', date: '2026-12-10', type: 'expense', category: '식비', amount: -10000, method: '신한카드', refundAccountId: 'lb', attrYm: '2026-11', applyToBudget: false, oneTime: true, excludeFromBudget: true, autoTransferId: 'auto-r1' },
+        { id: 'r2', date: '2026-12-11', type: 'expense', category: '식비', amount: 5000, method: '신한카드' }
+      ]
+    });
+    var r1 = m.txs[0], r2 = m.txs[1];
+    eq('v190 normalizeTx 환급: 입금 계좌·귀속월·태그 보존', [r1.refundAccountId, r1.attrYm, r1.applyToBudget, r1.oneTime, r1.excludeFromBudget, r1.autoTransferId],
+      ['lb', '2026-11', false, true, true, 'auto-r1']);
+    ok('v190 normalizeTx 기본값은 칸을 안 만듦', !('refundAccountId' in r2) && !('attrYm' in r2) && !('applyToBudget' in r2) && !('oneTime' in r2) && !('excludeFromBudget' in r2), r2);
+    eq('v190 환급 왕복: JSON 저장·불러오기 뒤에도 유지', C.normalizeState(JSON.parse(JSON.stringify({ months: { '2026-12': m } }))).months['2026-12'].txs[0].applyToBudget, false);
+
+    /* --- 환급 잔액: 입금 계좌 +, 결제수단 통장과 중복 안 함 */
+    var accounts = [
+      { id: 'lb', name: '생활비 통장', opening: 100000, entries: [] },
+      { id: 'sh', name: '신한카드', kind: 'card', opening: 0, entries: [] }
+    ];
+    var months = {
+      '2026-12': C.normalizeMonth('2026-12', {
+        txs: [
+          { id: 'x1', date: '2026-12-05', type: 'expense', category: '식비', amount: -10000, method: '신한카드', refundAccountId: 'lb' },
+          { id: 'x2', date: '2026-12-06', type: 'expense', category: '식비', amount: -5000, method: '생활비 통장', refundAccountId: 'lb' },
+          { id: 'x3', date: '2026-12-07', type: 'expense', category: '식비', amount: 7000, method: '생활비 통장' }
+        ]
+      })
+    };
+    eq('v190 환급 입금 계좌 잔액: +10,000 +5,000 − 7,000 = 108,000', C.accountBalance(accounts[0], { months: months, accounts: accounts }), 108000);
+    eq('v190 refundNet 합계', C.refundNet(months, 'lb'), 15000);
+    eq('v190 accountMoves 에 환급 줄 포함', C.accountMoves(accounts[0], months, accounts).filter(function (mv) { return mv.kind === 'refund'; }).length, 2);
+
+    /* --- 카드별 출금 통장 매핑 (기본 이름 자동 매칭 + 직접 지정 우선) */
+    var accs = [
+      { id: 'lb', name: '생활비 통장', kind: 'bank', opening: 500000, entries: [] },
+      { id: 'ny', name: '나영이카드+애들학원비 통장', kind: 'bank', opening: 0, entries: [] },
+      { id: 'st', name: '성태 카드 통장', kind: 'bank', opening: 0, entries: [] },
+      { id: 'sh', name: '신한카드', kind: 'card', opening: 0, entries: [], linkedBankId: '', adjustments: [], prepayments: [] },
+      { id: 'kb', name: '국민카드', kind: 'card', opening: 0, entries: [], linkedBankId: '', adjustments: [], prepayments: [] }
+    ];
+    var baseState = C.normalizeState({
+      settings: { livingBudget: { monthlyBudget: 1000000 } },
+      accounts: accs,
+      months: { '2026-12': { ym: '2026-12', txs: [] }, '2027-01': { ym: '2027-01', txs: [] } }
+    });
+    var cfg = baseState.settings.livingBudget;
+    var bd = baseState.settings.cardBillingDays;
+    eq('v190 매핑 기본: 신한 → 나영이카드+애들학원비 통장', C.cardOutBankId('신한카드', baseState.accounts, cfg, bd), 'ny');
+    eq('v190 매핑 기본: 롯데 → 나영이카드+애들학원비 통장', C.cardOutBankId('롯데카드', baseState.accounts, cfg, bd), 'ny');
+    eq('v190 매핑 기본: 국민 → 성태 카드 통장', C.cardOutBankId('국민카드', baseState.accounts, cfg, bd), 'st');
+    eq('v190 매핑 기본: 현대 → 성태 카드 통장', C.cardOutBankId('현대카드', baseState.accounts, cfg, bd), 'st');
+    eq('v190 매핑: 카드 이름이 KB국민카드여도 국민으로', C.cardOutBankId('KB국민카드', baseState.accounts, cfg, bd), 'st');
+    eq('v190 매핑: 통장은 카드가 아님', C.cardOutBankId('생활비 통장', baseState.accounts, cfg, bd), '');
+    var cfgMap = C.normalizeLivingBudget({ cardBanks: { '신한': 'st' } });
+    eq('v190 매핑: 설정에서 고른 통장이 우선', C.cardOutBankId('신한카드', baseState.accounts, cfgMap, bd), 'st');
+
+    /* --- 자동 예정 이체 대상 조건 */
+    var opts = { accounts: baseState.accounts, cfg: cfg, billingDays: bd };
+    var txFood = { id: 't1', date: '2026-12-18', type: 'expense', category: '식비', amount: 25000, method: '신한카드', memo: '마트' };
+    var spec = C.autoTransferSpec(txFood, opts);
+    ok('v190 자동 이체 대상: 생활비 카테고리 카드 지출', !!spec && spec.from === 'lb' && spec.to === 'ny' && spec.amount === 25000, spec);
+    eq('v190 자동 이체 제외: 교육', C.autoTransferSpec(Object.assign({}, txFood, { category: '교육' }), opts), null);
+    eq('v190 자동 이체 제외: 보험', C.autoTransferSpec(Object.assign({}, txFood, { category: '보험' }), opts), null);
+    eq('v190 자동 이체 제외: 대출이자', C.autoTransferSpec(Object.assign({}, txFood, { category: '대출이자' }), opts), null);
+    eq('v190 자동 이체 제외: 비생활 카테고리(교통)', C.autoTransferSpec(Object.assign({}, txFood, { category: '교통' }), opts), null);
+    eq('v190 자동 이체 제외: 예산 제외', C.autoTransferSpec(Object.assign({}, txFood, { excludeFromBudget: true }), opts), null);
+    eq('v190 자동 이체 제외: 결제수단이 통장', C.autoTransferSpec(Object.assign({}, txFood, { method: '생활비 통장' }), opts), null);
+    eq('v190 자동 이체 제외: 현금', C.autoTransferSpec(Object.assign({}, txFood, { method: '현금' }), opts), null);
+    eq('v190 자동 이체 제외: 음수(환급)', C.autoTransferSpec(Object.assign({}, txFood, { amount: -5000 }), opts), null);
+    eq('v190 자동 이체 제외: 설정 꺼짐', C.autoTransferSpec(txFood, { accounts: baseState.accounts, cfg: C.normalizeLivingBudget({ cardAutoTransfer: false }), billingDays: bd }), null);
+
+    /* --- 자동 예정 이체 생성·수정·삭제 + 연결 */
+    var months2 = baseState.months;
+    var t = { id: 't1', date: '2026-12-18', type: 'expense', category: '식비', amount: 25000, method: '신한카드', memo: '마트' };
+    var res = C.syncAutoTransfer(months2, t, opts);
+    eq('v190 자동 예정 이체: 생성', [res.action, months2['2026-12'].transferPlans.length], ['created', 1]);
+    var p = months2['2026-12'].transferPlans[0];
+    eq('v190 자동 예정 이체 필드', [p.status, p.auto, p.linkedTxId, p.from, p.to, p.amount, p.date, t.autoTransferId],
+      ['pending', true, 't1', 'lb', 'ny', 25000, '2026-12-18', p.id]);
+    eq('v190 예정 이체는 잔액에 반영 안 함', C.accountBalance(baseState.accounts[0], { months: months2, accounts: baseState.accounts }), 500000);
+    eq('v190 pendingAutoTransfers 합계', C.pendingAutoTransfers(baseState, 'lb').total, 25000);
+
+    t.amount = 30000;
+    var res2 = C.syncAutoTransfer(months2, t, opts);
+    eq('v190 자동 예정 이체: 수정 → 금액 갱신, 중복 생성 없음', [res2.action, months2['2026-12'].transferPlans.length, months2['2026-12'].transferPlans[0].amount], ['updated', 1, 30000]);
+
+    t.date = '2027-01-05';
+    var res3 = C.syncAutoTransfer(months2, t, opts);
+    eq('v190 자동 예정 이체: 날짜가 달을 넘어가면 그 달로 이동', [res3.action, months2['2026-12'].transferPlans.length, months2['2027-01'].transferPlans.length, months2['2027-01'].transferPlans[0].date], ['updated', 0, 1, '2027-01-05']);
+
+    t.category = '교육';
+    var res4 = C.syncAutoTransfer(months2, t, opts);
+    ok('v190 자동 예정 이체: 대상이 아니게 되면 삭제', res4.action === 'removed' && months2['2027-01'].transferPlans.length === 0 && !t.autoTransferId, res4);
+
+    /* --- 삭제: 지출을 지울 때 연결된 pending 예정 이체도 사라짐 */
+    var t2 = { id: 't2', date: '2026-12-19', type: 'expense', category: '식비', amount: 12000, method: '국민카드', memo: '편의점' };
+    C.syncAutoTransfer(months2, t2, opts);
+    eq('v190 두 번째 자동 예정 이체(국민 → 성태)', months2['2026-12'].transferPlans[0].to, 'st');
+    var rmr = C.removeAutoTransfer(months2, t2);
+    eq('v190 지출 삭제 → 자동 예정 이체 삭제', [rmr.action, months2['2026-12'].transferPlans.length], ['removed', 0]);
+
+    /* --- 확정: completeTransferPlan → 카드 출금 통장으로 이체 내역 생성, 이후 수정은 건드리지 않음 */
+    var t3 = { id: 't3', date: '2026-12-20', type: 'expense', category: '생활비카테고리아님' };
+    t3.category = '식비'; t3.amount = 40000; t3.method = '신한카드';
+    var r3 = C.syncAutoTransfer(months2, t3, opts);
+    var plan3 = r3.plan;
+    var doneTx = C.completeTransferPlan(months2['2026-12'], plan3);
+    ok('v190 확정하면 자동 이체 내역 생성(source card-auto)', !!doneTx && doneTx.source === 'card-auto' && doneTx.from === 'lb' && doneTx.to === 'ny' && doneTx.amount === 40000, doneTx);
+    eq('v190 확정 후 생활비통장 −40,000', C.accountBalance(baseState.accounts[0], { months: months2, accounts: baseState.accounts }), 460000);
+    eq('v190 확정 후 카드 통장 +40,000', C.accountBalance(baseState.accounts[1], { months: months2, accounts: baseState.accounts }), 40000);
+    eq('v190 확정 후 pendingAutoTransfers 에서 빠짐', C.pendingAutoTransfers(baseState, 'lb').total, 0);
+    t3.amount = 99000;
+    var r3b = C.syncAutoTransfer(months2, t3, opts);
+    eq('v190 확정된 예정 이체는 수정해도 금액을 바꾸지 않음', [r3b.action, plan3.amount], ['kept', 40000]);
+    eq('v190 확정 후에도 지출 변경이 이체 내역을 바꾸지 않음', doneTx.amount, 40000);
+
+    /* --- pendingOutTotal: 보내는 예정 이체(반복+자동) 합계 */
+    months2['2027-01'].transferPlans.push({ id: 'p-rep', ruleId: 'r1', from: 'lb', to: 'ny', date: '2027-01-25', amount: 10000, status: 'pending', memo: '반복' });
+    months2['2027-01'].transferPlans.push({ id: 'p-done', ruleId: 'r1', from: 'lb', to: 'ny', date: '2027-01-26', amount: 10000, status: 'done', memo: '완료' });
+    eq('v190 pendingOutTotal: pending 만 합산', C.pendingOutTotal(months2, 'lb').total, 10000);
+    eq('v190 pendingOutTotal: 건수', C.pendingOutTotal(months2, 'lb').count, 1);
+  }
+
+  function runV190AccountTests() {
+    var C = root.SosoCore;
+
+    /* --- 계정 병합 */
+    var st = C.normalizeState({
+      settings: { livingBudget: { bankAccountId: 'a2', cardBanks: { '신한': 'a2' } } },
+      accounts: [
+        { id: 'a1', name: '생활비', opening: 100000, entries: [{ id: 'e1', date: '2026-12-01', memo: '기록1', amount: 5000 }] },
+        { id: 'a2', name: '토스 모임통장', opening: 200000, entries: [{ id: 'e2', date: '2026-12-02', memo: '기록2', amount: -3000 }] },
+        { id: 'x1', name: '저축 통장', opening: 0, entries: [] },
+        { id: 'c1', name: '신한카드', kind: 'card', opening: 0, entries: [], linkedBankId: 'a2', adjustments: [], prepayments: [{ id: 'pp1', date: '2026-12-03', bankId: 'a2', amount: 4000, memo: '선결제' }] }
+      ],
+      months: {
+        '2026-12': {
+          ym: '2026-12',
+          txs: [
+            { id: 'tr1', date: '2026-12-04', type: 'transfer', from: 'a2', to: 'x1', amount: 10000, memo: '이체' },
+            { id: 'in1', date: '2026-12-05', type: 'income', category: '부수입', amount: 50000, to: 'a2' },
+            { id: 'ex1', date: '2026-12-06', type: 'expense', category: '식비', amount: 20000, method: '토스 모임통장', memo: '마트' },
+            { id: 'rf1', date: '2026-12-07', type: 'expense', category: '식비', amount: -5000, method: '신한카드', refundAccountId: 'a2' },
+            { id: 'ex2', date: '2026-12-08', type: 'expense', category: '식비', amount: 7000, method: '생활비', memo: '김밥' }
+          ],
+          fixedGroups: [{ id: 'g1', name: '식비', items: [{ id: 'fi1', name: '구독', expected: 8000, actual: 8000, category: '식비', kind: 'fixed', day: 10, method: '토스 모임통장' }] }],
+          transferPlans: [{ id: 'pl1', from: 'a2', to: 'x1', date: '2026-12-20', amount: 1000, status: 'pending', memo: '적립' }]
+        }
+      }
+    });
+    var res = C.mergeAccounts(st, 'a2', 'a1');
+    ok('v190 계정 병합 성공', res.ok === true, res);
+    eq('v190 병합: 계좌 하나로', st.accounts.length, 3);
+    var merged = st.accounts.filter(function (a) { return a.id === 'a1'; })[0];
+    eq('v190 병합: 기초 잔액 합', merged.opening, 300000);
+    eq('v190 병합: 직접 입출금 합침', merged.entries.length, 2);
+    var mt = st.months['2026-12'].txs;
+    eq('v190 병합: 이체 from/to 옮김', [mt[0].from, mt[0].to], ['a1', 'x1']);
+    eq('v190 병합: 수입 입금 통장 옮김', mt[1].to, 'a1');
+    eq('v190 병합: 결제수단 문자열 옮김', [mt[2].method, mt[4].method], ['생활비', '생활비']);
+    eq('v190 병합: 환급 입금 계좌 옮김', mt[3].refundAccountId, 'a1');
+    eq('v190 병합: 고정지출 결제수단 옮김', st.months['2026-12'].fixedGroups[0].items[0].method, '생활비');
+    eq('v190 병합: 예정 이체 옮김', st.months['2026-12'].transferPlans[0].from, 'a1');
+    eq('v190 병합: 카드 연결 통장 옮김', st.accounts.filter(function (a) { return a.id === 'c1'; })[0].linkedBankId, 'a1');
+    eq('v190 병합: 선결제 통장 옮김', st.accounts.filter(function (a) { return a.id === 'c1'; })[0].prepayments[0].bankId, 'a1');
+    eq('v190 병합: 생활비 통장 설정 옮김', st.settings.livingBudget.bankAccountId, 'a1');
+    eq('v190 병합: 카드 매핑 옮김', st.settings.livingBudget.cardBanks['신한'], 'a1');
+    ok('v190 병합: 통장↔카드 구분 다르면 거부', C.mergeAccounts(st, 'a1', 'c1').ok === false);
+    ok('v190 병합: 같은 계좌 거부', C.mergeAccounts(st, 'a1', 'a1').ok === false);
+    ok('v190 병합: 없는 계좌 거부', C.mergeAccounts(st, 'zz', 'a1').ok === false);
+
+    /* --- 기초잔액 기준일(openingDate) */
+    var acc = {
+      id: 'b', name: '생활비 통장', opening: 100000, openingDate: '2026-12-10',
+      entries: [
+        { id: 'e1', date: '2026-11-30', memo: '전', amount: -20000 },
+        { id: 'e2', date: '2026-12-11', memo: '후', amount: -5000 }
+      ]
+    };
+    var other = { id: 'o', name: '저축 통장', opening: 0, entries: [] };
+    var card = {
+      id: 'c', name: '신한카드', kind: 'card', opening: 0, entries: [], linkedBankId: '',
+      adjustments: [], prepayments: [{ id: 'pp1', date: '2026-12-09', bankId: 'b', amount: 4000, memo: '전 선결제' }, { id: 'pp2', date: '2026-12-21', bankId: 'b', amount: 6000, memo: '후 선결제' }]
+    };
+    var months = {
+      '2026-12': C.normalizeMonth('2026-12', {
+        txs: [
+          { id: 't1', date: '2026-12-05', type: 'transfer', from: 'b', to: 'o', amount: 30000, memo: '기준일 전 이체' },
+          { id: 't2', date: '2026-12-12', type: 'income', category: '부수입', amount: 20000, to: 'b', memo: '후 수입' },
+          { id: 't3', date: '2026-12-08', type: 'expense', category: '식비', amount: 10000, method: '생활비 통장', memo: '전 지출' },
+          { id: 't4', date: '2026-12-15', type: 'expense', category: '식비', amount: 7000, method: '생활비 통장', memo: '후 지출' },
+          { id: 't5', date: '2026-12-20', type: 'expense', category: '식비', amount: -3000, method: '신한카드', refundAccountId: 'b', memo: '후 환급' }
+        ],
+        fixedGroups: [{ id: 'g', name: '식비', items: [{ id: 'fi', name: '구독', expected: 9000, actual: 9000, category: '식비', kind: 'fixed', day: 5, method: '생활비 통장' }] }]
+      })
+    };
+    var accts = [acc, other, card];
+    eq('v190 기준일 이전 거래·이체·선결제는 잔액에서 제외', C.accountBalance(acc, { months: months, accounts: accts }), 105000);
+    eq('v190 기준일 없으면 예전처럼 전부 반영', C.accountBalance(Object.assign({}, acc, { openingDate: '' }), { months: months, accounts: accts }), 32000);
+    eq('v190 accountTransfers 기준일 필터', C.accountTransfers(months, 'b', '2026-12-10').length, 0);
+    eq('v190 accountIncomes 기준일 필터', C.accountIncomes(months, 'b', '2026-12-10').length, 1);
+    eq('v190 accountMoves 기준일 이전 내역 빠짐', C.accountMoves(acc, months, accts).filter(function (mv) { return mv.kind === 'entry'; }).length, 1);
+    eq('v190 accountSeries 시작 날짜 = 기준일', C.accountSeries(acc, { months: months, accounts: accts })[0].date, '2026-12-10');
+
+    /* --- 은행 잔액 확인: 차이·원인 후보 */
+    months['2026-12'].transferPlans = [{ id: 'p1', from: 'b', to: 'o', date: '2026-12-25', amount: 12000, status: 'pending', memo: '예정 이체' }];
+    var chk = C.accountCheck(acc, { months: months, accounts: accts, actualBalance: 100000 });
+    eq('v190 은행 잔액 확인: 앱 잔액', chk.appBalance, 105000);
+    eq('v190 은행 잔액 확인: 차이 = 실제 − 앱', chk.diff, -5000);
+    eq('v190 은행 잔액 확인: 미확정 예정 이체', [chk.pendingOut, chk.pendingOutCount], [12000, 1]);
+    eq('v190 은행 잔액 확인: 기준일 이전 내역 건수', chk.entriesBeforeCount, 1);
+    ok('v190 은행 잔액 확인: 원인 후보에 예정 이체·기준일 이전', chk.causes.some(function (c) { return c.kind === 'pending-out'; }) &&
+      chk.causes.some(function (c) { return c.kind === 'before-opening-date'; }), chk.causes);
+    eq('v190 은행 잔액 확인: 구성 합 = 앱 잔액', chk.opening + chk.entries + chk.transfers + chk.income + chk.refunds - chk.expenses - chk.prepayments, chk.appBalance);
+  }
+
+  function runV190GoalsTests() {
+    var C = root.SosoCore;
+
+    /* --- 저축 포함 계좌 */
+    eq('v190 저축 포함 기본: 경조사·미용·여행·차량은 제외', ['경조사 통장', '미용 적립', '여행 통장', '차량 적립 통장'].map(C.defaultAccountIncludeInSavings), [false, false, false, false]);
+    eq('v190 저축 포함 기본: 적금·도약·청약·세이프박스는 포함', ['IBK청년도약계좌', '국민은행 주택청약종합저축', '카카오뱅크 세이프박스', '토스 다온이 적금'].map(C.defaultAccountIncludeInSavings), [true, true, true, true]);
+    eq('v190 저축 포함 기본: 생활비·모임통장은 제외', ['생활비 통장', '토스 모임통장'].map(C.defaultAccountIncludeInSavings), [false, false]);
+    var stSav = C.normalizeState({
+      accounts: [
+        { id: 's1', name: '청년도약계좌', opening: 300000 },
+        { id: 's2', name: '경조사 통장', opening: 500000 },
+        { id: 's3', name: '여행 통장', opening: 100000, includeInSavings: true },
+        { id: 's4', name: '생활비 통장', opening: 700000, includeInSavings: false }
+      ]
+    });
+    eq('v190 저축 포함 계좌 정리', stSav.accounts.map(function (a) { return a.includeInSavings; }), [true, false, true, false]);
+    eq('v190 저축 포함 통장 합계', C.savingsAccountsTotal(stSav.accounts, { months: {}, accounts: stSav.accounts }), 400000);
+
+    /* --- 대출 계좌 · 대출이자 카테고리 */
+    var loanState = C.normalizeState({ accounts: [{ id: 'loan', name: '학자금 대출', opening: 3000000, isLoan: true }] });
+    eq('v190 대출 계좌 표시 보존', loanState.accounts[0].isLoan, true);
+    var mid = C.normalizeState({ months: {}, settings: { expenseCategories: ['식비', '보험', '기타'] } });
+    ok('v190 대출이자 카테고리: 예전 설정에도 추가', mid.settings.expenseCategories.indexOf('대출이자') >= 0 &&
+      mid.settings.expenseCategories.indexOf('대출이자') === mid.settings.expenseCategories.indexOf('보험') + 1, mid.settings.expenseCategories);
+
+    /* --- 반복 이체 나누기: 청년도약 50만 / 학자금 3만 */
+    var stSplit = C.normalizeState({
+      accounts: [{ id: 'a', name: '생활비 통장', opening: 1000000 }, { id: 'b', name: '청년도약계좌', opening: 0 }, { id: 'c', name: '학자금 계좌', opening: 0 }],
+      months: { '2026-12': { ym: '2026-12' }, '2027-01': { ym: '2027-01' } },
+      recurringTransfers: [{ id: 'r1', from: 'a', to: 'b', amount: 530000, memo: '도약+학자금', day: 25, startYm: '2026-12', active: true, includeInSavings: true }]
+    });
+    C.backfillTransferPlans(stSplit.months, stSplit.recurringTransfers, '2026-12');
+    var decOld = stSplit.months['2026-12'].transferPlans[0];
+    var oldTx = C.completeTransferPlan(stSplit.months['2026-12'], decOld);
+    var sp = C.splitRecurringTransfer(stSplit, 'r1', [
+      { amount: 500000, memo: '청년도약 월 납입', to: 'b' },
+      { amount: 30000, memo: '학자금 상환', to: 'c' }
+    ], '2026-12');
+    ok('v190 반복 이체 나누기 성공', sp.ok && sp.rules.length === 2, sp);
+    eq('v190 나눈 규칙 금액 50만 / 3만', sp.rules.map(function (r) { return r.amount; }), [500000, 30000]);
+    eq('v190 나눈 규칙 받는 통장', sp.rules.map(function (r) { return r.to; }), ['b', 'c']);
+    eq('v190 원래 규칙은 해제됨', stSplit.recurringTransfers.filter(function (r) { return r.id === 'r1'; })[0].active, false);
+    eq('v190 이미 완료한 이체는 유지', stSplit.months['2026-12'].txs.filter(function (t) { return t.id === oldTx.id; }).length, 1);
+    var janPlans = stSplit.months['2027-01'].transferPlans.filter(function (p) { return p.status === 'pending'; });
+    eq('v190 다음 달 예정 이체가 두 규칙으로 분리', janPlans.map(function (p) { return p.amount; }).sort(function (a, b) { return a - b; }), [30000, 500000]);
+    eq('v190 나눈 규칙도 저축 포함 이어받음', sp.rules[0].includeInSavings, true);
+    ok('v190 한 개 금액이면 나누기 거부', C.splitRecurringTransfer(stSplit, 'r-nope', [{ amount: 1 }]).ok === false);
+
+    /* --- 예산 제외 플래그 */
+    var stEx = C.normalizeState({
+      settings: { livingBudget: { monthlyBudget: 1000000 } },
+      months: {
+        '2026-12': {
+          ym: '2026-12',
+          txs: [
+            { id: 'e1', date: '2026-12-03', type: 'expense', category: '식비', amount: 20000, method: '국민카드' },
+            { id: 'e2', date: '2026-12-04', type: 'expense', category: '생필품', amount: 10000, method: '국민카드', excludeFromBudget: true }
+          ]
+        }
+      }
+    });
+    var stExPlan = C.livingDailyPlan(stEx.months['2026-12'], stEx, '2026-12-10');
+    eq('v190 예산 제외 지출은 생활비 한도에서 빠짐', stExPlan.stats.spentTotal, 20000);
+    eq('v190 예산 제외 지출도 카테고리 통계에는 남음', stExPlan.stats.byCategoryAll['생필품'], 10000);
+
+    /* --- 주택자금 목표 진행률 */
+    var hg = C.housingGoalProgress({ target: 50000000, expectedRefund: 1000000, expectedBonus: 2000000 }, { currentAssets: 40000000, monthlySavings: 1000000 });
+    eq('v190 주택자금: 현재+예정 = 43,000,000', hg.available, 43000000);
+    eq('v190 주택자금: 남은 금액 7,000,000', hg.remaining, 7000000);
+    eq('v190 주택자금: 진행률 86%', Math.round(hg.pct), 86);
+    eq('v190 주택자금: 월 저축 기준 7개월', hg.monthsLeft, 7);
+    ok('v190 주택자금: 목표 미달', hg.reached === false);
+    var hgDone = C.housingGoalProgress({ target: 10000000 }, { currentAssets: 12000000, monthlySavings: 500000 });
+    ok('v190 주택자금: 목표 달성', hgDone.reached === true && hgDone.pct === 100 && hgDone.remaining === 0, hgDone);
+    eq('v190 주택자금: 목표 0이면 0%', C.housingGoalProgress({ target: 0 }, { currentAssets: 5000000 }).pct, 0);
+    var hgState = C.normalizeState({ settings: { housingGoal: { target: '50000000', expectedRefund: '1000000', expectedBonus: 2000000 } } });
+    eq('v190 주택자금 설정 저장·정리', hgState.settings.housingGoal, { target: 50000000, expectedRefund: 1000000, expectedBonus: 2000000 });
+    eq('v190 주택자금 설정 없으면 0', C.normalizeState({}).settings.housingGoal, { target: 0, expectedRefund: 0, expectedBonus: 0 });
+
+    /* --- v1.8.4 이전 기록 호환: 새 칸이 없던 기록도 기본값으로 안전하게 정리된다 */
+    var oldRaw = {
+      theme: 'mint',
+      settings: {
+        livingBudget: { mode: 'balance', monthlyBudget: 900000, categories: ['식비', '생필품', '의료', '의류·미용'], useHolidays: true, weekendMultiplier: 1.5, bankAccountId: '' },
+        expenseCategories: ['식비', '생필품', '교통', '주거·공과금', '통신', '교육', '의료', '보험', '여가', '의류·미용', '경조사', '자녀', '저축', '구독', '기타'],
+        incomeCategories: ['급여', '부수입', '이자', '기타수입']
+      },
+      months: { '2026-12': { ym: '2026-12', salary: 5000000, fixedGroups: [], txs: [{ id: 't1', date: '2026-12-01', type: 'expense', category: '식비', amount: 10000, method: '국민카드' }], assets: { deposit: 0, savings: 0, invest: 0, debt: 0 } } },
+      accounts: [{ id: 'a1', name: '생활비 통장', opening: 100000, entries: [] }]
+    };
+    var oldNorm = C.normalizeState(oldRaw);
+    eq('v190 호환: 예전 livingBudget(balance) → budget', oldNorm.settings.livingBudget.mode, 'budget');
+    ok('v190 호환: 예전 카테고리 목록에 대출이자 추가', oldNorm.settings.expenseCategories.indexOf('대출이자') >= 0 && oldNorm.settings.expenseCategories.length === 16, oldNorm.settings.expenseCategories);
+    eq('v190 호환: 예전 계좌 기본값(기준일 없음·저축 포함 false·대출 false)',
+      [oldNorm.accounts[0].openingDate, oldNorm.accounts[0].includeInSavings, oldNorm.accounts[0].isLoan], ['', false, false]);
+    ok('v190 호환: 예전 내역에는 새 칸을 안 만듦', !('attrYm' in oldNorm.months['2026-12'].txs[0]) && !('applyToBudget' in oldNorm.months['2026-12'].txs[0]) && !('autoTransferId' in oldNorm.months['2026-12'].txs[0]), oldNorm.months['2026-12'].txs[0]);
+    eq('v190 호환: 예전 기록의 생활비 계산은 그대로', C.livingDailyPlan(oldNorm.months['2026-12'], oldNorm, '2026-12-10').stats.spentTotal, 10000);
+    var CL = root.SosoCloud;
+    if (CL && CL.makeDoc) {
+      var doc = CL.makeDoc(oldNorm, { now: 1000, deviceId: 'PC' });
+      var reNorm = C.normalizeState(JSON.parse(JSON.stringify(doc.state)));
+      eq('v190 호환: 클라우드 문서 왕복에도 새 설정 유지', [reNorm.settings.livingBudget.mode, reNorm.settings.housingGoal.target, reNorm.accounts[0].includeInSavings], ['budget', 0, false]);
+    }
+    var exported = JSON.parse(JSON.stringify(C.exportState(oldNorm)));
+    exported.months['2026-12'].txs.push({ id: 'rf', date: '2026-12-05', type: 'expense', category: '식비', amount: -2000, refundAccountId: 'a1', attrYm: '2026-12', applyToBudget: false });
+    var reImported = C.importState(exported, oldNorm);
+    eq('v190 호환: 내보내기·불러오기에도 환급 필드 유지',
+      [reImported.months['2026-12'].txs[1].refundAccountId, reImported.months['2026-12'].txs[1].applyToBudget, reImported.months['2026-12'].txs[1].attrYm],
+      ['a1', false, '2026-12']);
+  }
+
   function runAll() {
     try { run(); }
     catch (e) { results.push({ name: '계산 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) }); }
@@ -2679,6 +3189,22 @@
       .then(function () { runLivingBudgetTests(); })
       .catch(function (e) {
         results.push({ name: '생활비 일일 예산 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) });
+      })
+      .then(function () { runV190LivingTests(); })
+      .catch(function (e) {
+        results.push({ name: 'v1.9.0 생활비·환급 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) });
+      })
+      .then(function () { runV190RefundAutoTests(); })
+      .catch(function (e) {
+        results.push({ name: 'v1.9.0 환급·카드 자동 이체 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) });
+      })
+      .then(function () { runV190AccountTests(); })
+      .catch(function (e) {
+        results.push({ name: 'v1.9.0 계정 정합성 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) });
+      })
+      .then(function () { runV190GoalsTests(); })
+      .catch(function (e) {
+        results.push({ name: 'v1.9.0 저축·대출·정리 테스트 실행 오류', ok: false, actual: String(e && e.stack ? e.stack : e) });
       })
       .then(function () { return summaryOf(); });
   }
