@@ -121,7 +121,9 @@ a { color: var(--primary-ink); }
   padding: 10px 4px 14px;
 }
 
-.brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+/* 모바일에서는 .brand가 한 줄을 다 차지해 새로고침 버튼이 최상단 오른쪽 끝에 붙습니다.
+   (와이드 화면에서는 @media (min-width: 720px)에서 width: auto로 되돌립니다) */
+.brand { display: flex; align-items: center; gap: 10px; min-width: 0; width: 100%; }
 .brand .logo { color: var(--primary); display: grid; place-items: center; }
 .brand h1 {
   margin: 0;
@@ -1733,6 +1735,7 @@ body[data-theme="chiikawa"] .lock-key.fn { background: #fff5f7; color: #a9848d; 
 }
 
 @media (min-width: 720px) {
+  .brand { width: auto; }
   #lockRoot .lock-screen { padding: 36px; }
   .lock-card {
     max-width: 372px;
@@ -2479,9 +2482,25 @@ body.is-dragging * { cursor: grabbing !important; }
 /* ================================================================================
    v1.9.0 — 전면 개편: 월 예산 기준 생활비·환급·카드 자동 예정 이체·계정 병합·접힘 UI
    ================================================================================ */
-/* 상단 🔄 새로고침 */
-.refresh-btn { padding: 6px 9px; gap: 4px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font-weight: 700; }
-.refresh-btn:hover { border-color: var(--primary); color: var(--primary-ink); }
+.refresh-btn {
+  margin-left: auto;
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--primary-ink);
+  box-shadow: var(--shadow);
+  display: inline-grid;
+  place-items: center;
+  -webkit-tap-highlight-color: transparent;
+  transition: border-color .12s ease, background .12s ease, transform .08s ease;
+}
+.refresh-btn svg { display: block; }
+.refresh-btn:hover { border-color: var(--primary); background: var(--primary-soft); }
+.refresh-btn:active { transform: scale(.94); }
 
 /* 생활비 카드 — 기준 전환·검산 줄·일평균 */
 .living-head-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -2602,8 +2621,6 @@ body.is-dragging * { cursor: grabbing !important; }
 .split-row .field { margin: 0; }
 
 @media (max-width: 620px) {
-  .refresh-btn .rf-text { display: none; }
-  .refresh-btn { padding: 6px 8px; }
   .lb-cardbank-row { grid-template-columns: 1fr; gap: 3px; }
   .auto-row { grid-template-columns: minmax(0, 1fr) auto; }
   .auto-row .btn { grid-column: 2; }

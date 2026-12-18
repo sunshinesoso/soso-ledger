@@ -8,7 +8,7 @@
   var C = window.SosoCore;
   var CL = window.SosoCloud || null;
   /* 설정 화면에 보이는 앱 버전 — sw.js 의 CACHE_NAME 과 함께 올립니다. */
-  var APP_VERSION = '1.9.0';
+  var APP_VERSION = '1.9.1';
   var STORE_KEY = 'soso-ledger:data:v1';
   var UI_KEY = 'soso-ledger:ui:v1';
   /* 동기화 기기 ID·마지막 동기화 시각은 '데이터'가 아니라 기기 정보라 따로 둡니다(클라우드로 나가지 않음) */

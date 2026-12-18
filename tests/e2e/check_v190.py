@@ -98,7 +98,8 @@ def desktop(browser):
     check('생활비 카드: 일평균(일회성 제외)', '일평균(일회성 제외)' in v, v[:600])
     check('생활비 카드: 기준 전환 버튼', page.locator('.lb-mode-switch [data-action="living-mode"]').count() == 2)
     check('상단 새로고침 버튼', page.locator('#refreshBtn[data-action="refresh-app"]').count() == 1 and
-          '🔄' in page.inner_text('#refreshBtn'))
+          page.locator('#refreshBtn svg').count() == 1 and
+          page.eval_on_selector('#refreshBtn', 'el => el.closest(".brand") !== null'))
     shot(page, 'v190_monthly_desktop.png')
 
     page.click('[data-action="living-mode"][data-mode="balance"]')
@@ -305,7 +306,7 @@ def desktop(browser):
     page.click('[data-action="open-settings"]')
     page.wait_for_timeout(350)
     sm = page.inner_text('#modalRoot')
-    check('설정에 버전 1.9.0', '버전 1.9.0' in sm, sm[-200:])
+    check('설정에 버전 1.9.1', '버전 1.9.1' in sm, sm[-200:])
     page.click('[data-action="close-modal"]')
     page.wait_for_timeout(150)
     page.click('.tab[data-tab="monthly"]')
@@ -341,6 +342,31 @@ def mobile(browser):
     check('모바일: 새로고침 버튼 보임', page.locator('#refreshBtn').is_visible())
     shot(page, 'v190_monthly_mobile.png')
 
+    # 상단 헤더 배치 — 새로고침은 최상단 오른쪽 끝, 둘째 줄에 월 이동·테마·잠금·설정이 한 줄
+    page.click('[data-action="theme"][data-value="chiikawa"]')
+    page.wait_for_timeout(300)
+    geo = page.evaluate("""() => {
+      const r = s => { const e = document.querySelector(s); if (!e) return null;
+        const b = e.getBoundingClientRect();
+        return {l: b.left, t: b.top, r: b.right, b: b.bottom, w: b.width, h: b.height, cy: b.top + b.height / 2}; };
+      return {rf: r('#refreshBtn'), brand: r('.brand'), nav: r('#monthNav'), theme: r('.theme-switch'),
+              gear: r('.top-actions .gear'), vw: window.innerWidth, sw: document.documentElement.scrollWidth};
+    }""")
+    rf, brand, nav, theme, gear = geo['rf'], geo['brand'], geo['nav'], geo['theme'], geo['gear']
+    check('모바일 헤더: 새로고침 버튼이 브랜드 줄(.brand) 안', bool(rf and brand) and
+          rf['l'] >= brand['l'] - 1 and rf['r'] <= brand['r'] + 1 and abs(rf['cy'] - brand['cy']) < 12,
+          {'rf': rf, 'brand': brand})
+    check('모바일 헤더: 새로고침 버튼이 최상단 오른쪽 끝', rf and brand and brand['r'] - rf['r'] < 8, {'rf': rf, 'brand': brand})
+    check('모바일 헤더: 새로고침 버튼 둥근 네모 34×34', abs(rf['w'] - 34) < 1.5 and abs(rf['h'] - 34) < 1.5, rf)
+    check('모바일 헤더: 둘째 줄에 월 이동·테마·잠금·설정 한 줄',
+          max(nav['cy'], theme['cy'], gear['cy']) - min(nav['cy'], theme['cy'], gear['cy']) < 12 and
+          nav['t'] > rf['b'] - 1 and nav['l'] < theme['l'] < gear['l'],
+          {'nav': nav, 'theme': theme, 'gear': gear})
+    check('모바일 헤더: 가로 스크롤 없음', geo['sw'] <= geo['vw'] + 1, geo['sw'])
+    page.screenshot(path=os.path.join(SHOTS, 'v191_header_mobile_chiikawa.png'), clip={'x': 0, 'y': 0, 'width': 390, 'height': 260})
+    page.click('[data-action="theme"][data-value="mint"]')
+    page.wait_for_timeout(200)
+
     # 캘린더 — 이번 주 7일 기본 + 월 전체 펼치기
     page.click('.tab[data-tab="calendar"]')
     page.wait_for_timeout(300)
@@ -372,7 +398,7 @@ def mobile(browser):
 
     page.click('[data-action="open-settings"]')
     page.wait_for_timeout(400)
-    check('모바일 설정 열림', '설정' in page.inner_text('#modalRoot') and '버전 1.9.0' in page.inner_text('#modalRoot'))
+    check('모바일 설정 열림', '설정' in page.inner_text('#modalRoot') and '버전 1.9.1' in page.inner_text('#modalRoot'))
     shot(page, 'v190_settings_mobile.png')
     page.click('[data-action="close-modal"]')
     page.wait_for_timeout(150)
