@@ -29,7 +29,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 SHOTS = os.path.join(HERE, 'shots')
 PORT = 8772
-BASE = f'http://127.0.0.1:{PORT}/'
+LIVE = '--live' in sys.argv
+BASE = 'https://sunshinesoso.github.io/soso-ledger/' if LIVE else f'http://127.0.0.1:{PORT}/'
 CHROME = os.environ.get('PLAYWRIGHT_CHROMIUM') or None
 
 os.makedirs(SHOTS, exist_ok=True)
@@ -392,7 +393,7 @@ def mobile(browser):
 
 
 def main():
-    httpd = serve()
+    httpd = None if LIVE else serve()
     try:
         with sync_playwright() as p:
             browser = launch(p)
@@ -400,7 +401,8 @@ def main():
             mobile(browser)
             browser.close()
     finally:
-        httpd.shutdown()
+        if httpd:
+            httpd.shutdown()
     print('\n' + ('모든 검사 통과' if not fails else f'실패 {len(fails)}건: ' + ', '.join(fails)))
     return 0 if not fails else 1
 

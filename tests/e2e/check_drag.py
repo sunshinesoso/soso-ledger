@@ -220,6 +220,18 @@ def center(sel, page):
 
 
 # ------------------------------------------------------------------ 데스크톱
+
+def expand_bank(page):
+    """v1.9.0 — 통장 탭의 반복 이체 카드·통장 카드는 기본 접힘입니다. 검사 전에 펼칩니다."""
+    page.wait_for_timeout(300)
+    if page.locator('.rt-card.collapsed').count():
+        page.click('.rt-head-toggle')
+        page.wait_for_timeout(250)
+    if page.locator('.acc-card.acc-collapsed').count():
+        page.click('[data-action="acc-toggle-all"]')
+        page.wait_for_timeout(300)
+
+
 def desktop(browser, base):
     ctx, page, errs = new_page(browser, base)
     page.evaluate(TOUCH_HELPER)
@@ -232,9 +244,10 @@ def desktop(browser, base):
     check('카테고리 관리에 ◀ ▶ 없음', '◀' not in body and '▶' not in body, body[:120])
     check('화살표 버튼(.cat-move) 없음', page.locator('#categorySection .cat-move').count() == 0)
     names = chip_names(page)
-    check('지출 칩 순서 그대로', names == ['식비', '생필품', '교통', '구독', '교육'], names)
-    check('칩마다 손잡이', page.locator('#categorySection .cat-group:first-of-type .cat-grip').count() == 5)
-    check('칩마다 수정 버튼', page.locator('#categorySection .cat-group:first-of-type .cat-edit').count() == 5)
+    # v1.9.0 — 새 기본 카테고리 ‘대출이자’가 저장 목록 끝(기타 앞)에 한 번 추가됩니다.
+    check('지출 칩 순서 그대로', names == ['식비', '생필품', '교통', '구독', '교육', '대출이자'], names)
+    check('칩마다 손잡이', page.locator('#categorySection .cat-group:first-of-type .cat-grip').count() == 6)
+    check('칩마다 수정 버튼', page.locator('#categorySection .cat-group:first-of-type .cat-edit').count() == 6)
     check('기타에는 손잡이·수정 없음',
           page.locator('#categorySection .cat-group:first-of-type .cat-chip.locked .cat-grip').count() == 0 and
           page.locator('#categorySection .cat-group:first-of-type .cat-chip.locked .cat-edit').count() == 0)
@@ -317,6 +330,7 @@ def desktop(browser, base):
 
     # 4) 통장 드래그 — 같은 구분 안에서만
     page.click('.tab[data-tab="reserve"]')
+    expand_bank(page)
     page.wait_for_timeout(400)
     check('통장 카드에 ◀ ▶ 없음', page.locator('.acc-grid .ord-btn').count() == 0)
     banks = page.eval_on_selector_all('.acc-grid .acc-card .acc-name', 'els => els.map(e => e.textContent.trim())')
@@ -366,7 +380,7 @@ def desktop(browser, base):
     page.wait_for_timeout(150)
     check('새로고침 뒤 카테고리 순서 유지', chip_names(page)[0] == '교육', chip_names(page))
     check('새로고침 뒤 이름 유지', chip_names(page)[1] == '밥값', chip_names(page))
-    check('설정에 버전 1.7.6', '버전 1.7.6' in page.inner_text('#modalRoot'), page.inner_text('#modalRoot')[-120:])
+    check('설정에 버전 표시', __import__('re').search(r'버전\s+\d+\.\d+\.\d+', page.inner_text('#modalRoot')) is not None, page.inner_text('#modalRoot')[-120:])
     check('데스크톱 콘솔 오류 없음', not errs, errs[:4])
     ctx.close()
 
@@ -397,6 +411,7 @@ def mobile(browser, base):
 
     # 손가락으로 통장 드래그 — 여행 통장을 맨 앞으로
     page.click('.tab[data-tab="reserve"]')
+    expand_bank(page)
     page.wait_for_timeout(400)
     before = page.eval_on_selector_all('.acc-grid .acc-card .acc-name', 'els => els.map(e => e.textContent.trim())')
     handle = '.acc-grid .acc-card:nth-of-type(3) .acc-grip'

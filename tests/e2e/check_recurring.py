@@ -111,6 +111,18 @@ def open_transfer_modal(page):
     page.wait_for_timeout(250)
 
 
+
+def expand_bank(page):
+    """v1.9.0 — 통장 탭의 반복 이체 카드·통장 카드는 기본 접힘입니다. 검사 전에 펼칩니다."""
+    page.wait_for_timeout(300)
+    if page.locator('.rt-card.collapsed').count():
+        page.click('.rt-head-toggle')
+        page.wait_for_timeout(250)
+    if page.locator('.acc-card.acc-collapsed').count():
+        page.click('[data-action="acc-toggle-all"]')
+        page.wait_for_timeout(300)
+
+
 def desktop(browser, base):
     ctx = browser.new_context(viewport={'width': 1440, 'height': 940}, locale='ko-KR')
     page = ctx.new_page()
@@ -126,6 +138,7 @@ def desktop(browser, base):
 
     # 기준 잔액
     page.click('.tab[data-tab="reserve"]')
+    expand_bank(page)
     page.wait_for_timeout(350)
     b0 = balances(page)
     check('기준 통장 4개 잔액 읽기', all(k in b0 for k in ['생활비 통장', '고정지출 통장', '여행 통장']), b0)
@@ -152,6 +165,7 @@ def desktop(browser, base):
     check('저장 안내에 매달 반복 등록', '매달 반복으로도 등록' in page.inner_text('#toast'), page.inner_text('#toast'))
 
     page.click('.tab[data-tab="reserve"]')
+    expand_bank(page)
     page.wait_for_timeout(400)
     body = page.inner_text('#view')
     check('통장 탭에 이번 달 반복 이체 체크', '이번 달 반복 이체 체크' in body, body[:300])
@@ -268,7 +282,7 @@ def desktop(browser, base):
     page.wait_for_timeout(700)
     page.click('[data-action="open-settings"]')
     page.wait_for_timeout(450)
-    check('설정에 버전 1.7.6', '버전 1.7.6' in page.inner_text('#modalRoot'), page.inner_text('#modalRoot')[-200:])
+    check('설정에 버전 표시', __import__('re').search(r'버전\s+\d+\.\d+\.\d+', page.inner_text('#modalRoot')) is not None, page.inner_text('#modalRoot')[-200:])
     page.click('[data-action="close-modal"]')
     page.wait_for_timeout(200)
     check('데스크톱 콘솔 오류 없음', not errs, errs[:5])
@@ -301,6 +315,7 @@ def mobile(browser, base):
     page.wait_for_timeout(500)
 
     page.click('.tab[data-tab="reserve"]')
+    expand_bank(page)
     page.wait_for_timeout(400)
     body = page.inner_text('#view')
     check('모바일 통장 탭에 반복 이체 체크', '이번 달 반복 이체 체크' in body and '비상금 적립' in body, body[:300])
@@ -334,6 +349,7 @@ def live(browser):
     page.click('[data-action="close-modal"]')
     page.wait_for_timeout(200)
     page.click('.tab[data-tab="reserve"]')
+    expand_bank(page)
     page.wait_for_timeout(500)
     body = page.inner_text('#view')
     check('라이브 통장 탭', '＋ 통장 추가' in body, body[:200])

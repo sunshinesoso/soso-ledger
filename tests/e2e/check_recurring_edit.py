@@ -132,6 +132,20 @@ def edit_transfer_row(page, memo):
 def open_tab(page, tab):
     page.click(f'.tab[data-tab="{tab}"]')
     page.wait_for_timeout(400)
+    if tab == 'reserve':
+        expand_bank(page)
+
+
+
+def expand_bank(page):
+    """v1.9.0 — 통장 탭의 반복 이체 카드·통장 카드는 기본 접힘입니다. 검사 전에 펼칩니다."""
+    page.wait_for_timeout(300)
+    if page.locator('.rt-card.collapsed').count():
+        page.click('.rt-head-toggle')
+        page.wait_for_timeout(250)
+    if page.locator('.acc-card.acc-collapsed').count():
+        page.click('[data-action="acc-toggle-all"]')
+        page.wait_for_timeout(300)
 
 
 def desktop(browser, base):
@@ -289,7 +303,7 @@ def desktop(browser, base):
     # 버전·콘솔
     page.click('[data-action="open-settings"]')
     page.wait_for_timeout(450)
-    check('설정에 버전 1.7.6', '버전 1.7.6' in page.inner_text('#modalRoot'), page.inner_text('#modalRoot')[-200:])
+    check('설정에 버전 표시', __import__('re').search(r'버전\s+\d+\.\d+\.\d+', page.inner_text('#modalRoot')) is not None, page.inner_text('#modalRoot')[-200:])
     page.click('[data-action="close-modal"]')
     page.wait_for_timeout(200)
     check('데스크톱 콘솔 오류 없음', not errs, errs[:5])

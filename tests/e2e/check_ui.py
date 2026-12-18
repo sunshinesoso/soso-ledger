@@ -68,6 +68,18 @@ def launch(p):
         return p.chromium.launch(args=['--no-sandbox'])
 
 
+
+def expand_bank(page):
+    """v1.9.0 — 통장 탭의 반복 이체 카드·통장 카드는 기본 접힘입니다. 검사 전에 펼칩니다."""
+    page.wait_for_timeout(300)
+    if page.locator('.rt-card.collapsed').count():
+        page.click('.rt-head-toggle')
+        page.wait_for_timeout(250)
+    if page.locator('.acc-card.acc-collapsed').count():
+        page.click('[data-action="acc-toggle-all"]')
+        page.wait_for_timeout(300)
+
+
 def desktop(browser, base):
     ctx = browser.new_context(viewport={'width': 1440, 'height': 940}, locale='ko-KR')
     page = ctx.new_page()
@@ -131,6 +143,7 @@ def desktop(browser, base):
 
     # 통장 탭
     page.click('.tab[data-tab="reserve"]')
+    expand_bank(page)
     page.wait_for_timeout(300)
     body = page.inner_text('#view')
     check('통장 탭에 카드 출금 예정', '국민카드 출금 예정' in body and '출금 후 예상 잔액' in body, body[:800])
@@ -187,7 +200,9 @@ def desktop(browser, base):
     page.wait_for_timeout(600)
     page.click('[data-action="open-settings"]')
     page.wait_for_timeout(450)
-    check('설정에 버전 1.7.6', '버전 1.7.6' in page.inner_text('#modalRoot'), page.inner_text('#modalRoot')[-200:])
+    import re as _re
+    _ver = _re.search(r'버전\s+(\d+\.\d+\.\d+)', page.inner_text('#modalRoot'))
+    check('설정에 버전 표시', bool(_ver) and _ver.group(1).startswith('1.'), page.inner_text('#modalRoot')[-200:])
     page.click('[data-action="close-modal"]')
     page.click('.tab[data-tab="card"]')
     page.wait_for_timeout(300)
@@ -223,6 +238,7 @@ def mobile(browser, base):
     check('모바일 가로 넘침 없음', page.evaluate('document.documentElement.scrollWidth - document.documentElement.clientWidth') <= 1,
       page.evaluate('document.documentElement.scrollWidth - document.documentElement.clientWidth'))
     page.click('.tab[data-tab="reserve"]')
+    expand_bank(page)
     page.wait_for_timeout(300)
     page.screenshot(path=os.path.join(SHOTS, 'bank_mobile.png'), full_page=True)
     check('모바일 통장 가로 넘침 없음', page.evaluate('document.documentElement.scrollWidth - document.documentElement.clientWidth') <= 1,
@@ -250,6 +266,7 @@ def live(browser):
     body = page.inner_text('#view')
     check('라이브 카드 탭', '카드 결제' in body and '할부 모아보기' in body, body[:300])
     page.click('.tab[data-tab="reserve"]')
+    expand_bank(page)
     page.wait_for_timeout(400)
     check('라이브 통장 탭', '＋ 통장 추가' in page.inner_text('#view'), page.inner_text('#view')[:200])
     check('라이브 콘솔 오류 없음', not errs, errs[:5])

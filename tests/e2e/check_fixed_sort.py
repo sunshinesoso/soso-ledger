@@ -255,6 +255,10 @@ def desktop(browser, base):
     check('고른 기준을 브라우저에 저장', saved_ui.get('fixedSort') == 'day', saved_ui.get('fixedSort'))
     page.reload(wait_until='networkidle')
     page.wait_for_timeout(800)
+    # v1.8.2부터 새로고침하면 늘 월별 가계부로 시작합니다 — 고정지출 탭을 다시 엽니다.
+    if page.locator('.tab[data-tab="fixed"]').count():
+        page.click('.tab[data-tab="fixed"]')
+        page.wait_for_timeout(500)
     check('새로고침 뒤에도 결제 수단별', '결제 수단' in page.inner_text('#view'), page.inner_text('#view')[:200])
     pressed = sort_pressed(page)
     check('새로고침 뒤 지출일순 선택 유지', pressed[1][2] == 'true', pressed)

@@ -81,15 +81,33 @@ def next_ym(ym, delta=1):
 
 
 def kpis(page):
-    """월별 가계부 KPI 카드 — 이름표별 값(숫자만)·아래 작은 안내."""
+    """월별 가계부 요약 — 이름표별 값(숫자만).
+
+    v1.8.2부터 상단 KPI 카드 5장이 1박스 요약(.month-summary)으로 바뀌었습니다.
+    예전 .kpi 카드가 있으면 그것을, 없으면 이번 달 요약 박스에서 읽습니다.
+    """
     return page.evaluate("""() => {
+      const num = (t) => Number(String(t || '').replace(/[^0-9-]/g, ''));
       const out = {};
       document.querySelectorAll('#view .kpi').forEach(k => {
         const label = ((k.querySelector('.kpi-label') || {}).textContent || '').trim();
-        const value = ((k.querySelector('.kpi-value') || {}).textContent || '').replace(/[^0-9-]/g, '');
+        const value = num(((k.querySelector('.kpi-value') || {}).textContent || ''));
         const sub = ((k.querySelector('.kpi-sub') || {}).textContent || '').trim();
-        if (label) out[label] = { value: Number(value), sub: sub };
+        if (label) out[label] = { value: value, sub: sub };
       });
+      const box = document.querySelector('#view .month-summary');
+      if (box) {
+        const cols = box.querySelectorAll('.ms-col');
+        cols.forEach(col => {
+          const label = ((col.querySelector('.ms-label') || {}).textContent || '').trim();
+          const value = num(((col.querySelector('.ms-value') || {}).textContent || ''));
+          if (label) out[label] = { value: value, sub: '' };
+        });
+        const acc = box.querySelector('.ms-item.ms-acc');
+        if (acc) out['저축·도약계좌'] = { value: num(acc.textContent), sub: '' };
+        const living = box.querySelector('.ms-item:not(.ms-acc)');
+        if (living) out['생활비'] = { value: num(living.textContent), sub: '' };
+      }
       return out;
     }""")
 
@@ -115,6 +133,8 @@ def transfer_txs(page, ym):
 def open_tab(page, tab):
     page.click(f'.tab[data-tab="{tab}"]')
     page.wait_for_timeout(400)
+    if tab == 'reserve':
+        expand_bank(page)
 
 
 def open_transfer_modal(page):
@@ -156,6 +176,18 @@ def no_overflow(page):
     return page.evaluate('document.documentElement.scrollWidth - document.documentElement.clientWidth') <= 1
 
 
+
+def expand_bank(page):
+    """v1.9.0 — 통장 탭의 반복 이체 카드·통장 카드는 기본 접힘입니다. 검사 전에 펼칩니다."""
+    page.wait_for_timeout(300)
+    if page.locator('.rt-card.collapsed').count():
+        page.click('.rt-head-toggle')
+        page.wait_for_timeout(250)
+    if page.locator('.acc-card.acc-collapsed').count():
+        page.click('[data-action="acc-toggle-all"]')
+        page.wait_for_timeout(300)
+
+
 def desktop(browser, base):
     ctx = browser.new_context(viewport={'width': 1440, 'height': 940}, locale='ko-KR')
     page = ctx.new_page()
@@ -173,8 +205,7 @@ def desktop(browser, base):
     check('시작: 저축·도약계좌 카드 읽기', '저축·도약계좌' in k0, k0.keys())
     base_saving = k0['저축·도약계좌']['value']
     base_expense = k0['이번 달 총 지출']['value']
-    check('시작: 저축 카드 안내는 저축 + 청년도약계좌', k0['저축·도약계좌']['sub'].startswith('저축 + 청년도약계좌'),
-          k0['저축·도약계좌'])
+    check('시작: 요약 박스에 저축 항목', '저축' in page.inner_text('#view .month-summary'), page.inner_text('#view .month-summary')[:200])
     check('시작: 저축 합계는 고정지출 저축만', base_saving > 0, base_saving)
 
     # --- 이름에 ‘도약’이 들어간 통장을 하나 만들어 둡니다
@@ -234,8 +265,7 @@ def desktop(browser, base):
     k2 = kpis(page)
     check('체크한 이체가 저축 카드에 더해짐', k2['저축·도약계좌']['value'] == base_saving + 300000,
           (base_saving, k2['저축·도약계좌']))
-    check('저축 카드 안내에 이체 금액 표시', '이체 300,000원 포함' in k2['저축·도약계좌']['sub'],
-          k2['저축·도약계좌']['sub'])
+    check('체크한 이체 줄에 저축·도약 포함 배지', '저축·도약 포함' in page.inner_text('#txBody'), page.inner_text('#txBody')[:300])
     check('이번 달 총 지출은 그대로', k2['이번 달 총 지출']['value'] == base_expense,
           (base_expense, k2['이번 달 총 지출']))
     row2 = page.inner_text('.tr-row:has-text("도약계좌 납입")')
@@ -260,7 +290,7 @@ def desktop(browser, base):
     page.wait_for_timeout(500)
     k4 = kpis(page)
     check('체크를 풀면 저축 카드 원래대로', k4['저축·도약계좌']['value'] == base_saving, k4['저축·도약계좌'])
-    check('체크를 풀면 안내도 원래대로', '이체' not in k4['저축·도약계좌']['sub'], k4['저축·도약계좌']['sub'])
+    check('체크를 풀면 배지도 사라짐', '저축·도약 포함' not in page.inner_text('#txBody'), page.inner_text('#txBody')[:300])
     check('체크를 풀면 총 지출 그대로', k4['이번 달 총 지출']['value'] == base_expense, k4['이번 달 총 지출'])
     row3 = page.inner_text('.tr-row:has-text("도약계좌 납입")')
     check('체크를 풀면 배지도 사라짐', '저축·도약 포함' not in row3, row3)
@@ -303,7 +333,7 @@ def desktop(browser, base):
     # 버전·콘솔
     page.click('[data-action="open-settings"]')
     page.wait_for_timeout(450)
-    check('설정에 버전 1.7.6', '버전 1.7.6' in page.inner_text('#modalRoot'), page.inner_text('#modalRoot')[-200:])
+    check('설정에 버전 표시', __import__('re').search(r'버전\s+\d+\.\d+\.\d+', page.inner_text('#modalRoot')) is not None, page.inner_text('#modalRoot')[-200:])
     page.click('[data-action="close-modal"]')
     page.wait_for_timeout(200)
     check('데스크톱 콘솔 오류 없음', not errs, errs[:5])
