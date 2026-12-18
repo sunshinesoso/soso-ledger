@@ -8,7 +8,7 @@
   var C = window.SosoCore;
   var CL = window.SosoCloud || null;
   /* 설정 화면에 보이는 앱 버전 — sw.js 의 CACHE_NAME 과 함께 올립니다. */
-  var APP_VERSION = '1.9.1';
+  var APP_VERSION = '1.9.2';
   var STORE_KEY = 'soso-ledger:data:v1';
   var UI_KEY = 'soso-ledger:ui:v1';
   /* 동기화 기기 ID·마지막 동기화 시각은 '데이터'가 아니라 기기 정보라 따로 둡니다(클라우드로 나가지 않음) */
@@ -335,7 +335,10 @@
       /* v1.9.0 — 통장 탭 기본 접힘: 반복 이체 카드·통장 카드(계좌별 펼침 상태) */
       rtOpen: false,
       accOpen: {},
-      accAllOpen: false
+      accAllOpen: false,
+      /* v1.9.1 — 생활비 일일 예산 카드는 기본 접힘(제목·오늘 남은 금액만 한 줄).
+         화면을 새로 열면 다시 접히고, 같은 화면에서 펼쳤다면 그대로 둡니다(저장하지 않음). */
+      livingCollapsed: true
     };
 
     buildTabs();
@@ -1116,11 +1119,31 @@
     var avgNote = '<span class="lb-avg">일평균(일회성 제외) <b>' + C.won(lp.stats.avgDailyExclOneTime) + '원</b>' +
       (lp.stats.elapsedDays ? ' · ' + lp.stats.elapsedDays + '일 기준' : '') + '</span>';
 
+    /* v1.9.1 — 기본은 접힘: 제목과 오늘 남은 금액만 한 줄로 보이고, 누르면 아래 내용이 펼쳐집니다. */
+    var summaryText = isCurMonth
+      ? '오늘 남은 금액 <b>' + C.won(mainVal) + '원</b>'
+      : p.month + '월 평일 예산 <b>' + C.won(mainVal) + '원</b>';
+    var summaryHTML = '<span class="living-head-summary' + (mainVal < 0 ? ' over' : '') + '">' + summaryText + '</span>';
+    var titleHTML = '<span class="living-h2">생활비 일일 예산</span>';
+    if (ui.livingCollapsed) {
+      return '<section class="card living-card collapsed">' +
+        '<button type="button" class="living-head-toggle" data-action="toggle-living-card" aria-expanded="false" aria-label="생활비 일일 예산 펼쳐서 보기">' +
+          titleHTML +
+          '<span class="living-head-right">' + summaryHTML +
+            '<span class="living-chev" aria-hidden="true">▾</span>' +
+          '</span>' +
+        '</button>' +
+      '</section>';
+    }
+
     return '<section class="card living-card">' +
       '<div class="living-head">' +
-        '<div class="living-title-wrap"><h2>생활비 일일 예산</h2>' +
-          '<span class="lb-badge">' + weekendLabel + ' ' + cfg.weekendMultiplier + '배</span>' +
-        '</div>' +
+        '<button type="button" class="living-head-toggle inline" data-action="toggle-living-card" aria-expanded="true" aria-label="생활비 일일 예산 접기">' +
+          '<span class="living-title-wrap">' + titleHTML +
+            '<span class="lb-badge">' + weekendLabel + ' ' + cfg.weekendMultiplier + '배</span>' +
+          '</span>' +
+          '<span class="living-chev" aria-hidden="true">▴</span>' +
+        '</button>' +
         '<div class="living-head-actions">' +
           '<div class="seg lb-mode-switch" role="group" aria-label="생활비 예산 계산 기준">' +
             '<button type="button" data-action="living-mode" data-mode="budget" aria-pressed="' + (!isBalance) + '">월 예산 기준</button>' +
@@ -5511,6 +5534,18 @@
       }
 
       case 'open-settings': openSettings(); break;
+      case 'toggle-living-card': {
+        /* v1.9.1 — 생활비 일일 예산 카드 접기/펼치기 (기본은 접힘, 이 화면에서는 상태 유지)
+           화면을 다시 그리고 나면 버튼도 새로 생기므로, 키보드로 눌렀을 때 포커스가 사라지지 않게 다시 잡아 줍니다. */
+        var wasFocused = document.activeElement === el;
+        ui.livingCollapsed = !ui.livingCollapsed;
+        render();
+        if (wasFocused) {
+          var t = document.querySelector('.living-head-toggle');
+          if (t) { try { t.focus({ preventScroll: true }); } catch (e2) { t.focus(); } }
+        }
+        break;
+      }
       case 'close-modal': closeModal(); break;
       case 'living-mode': {
         var mode = el.getAttribute('data-mode') === 'budget' ? 'budget' : 'balance';

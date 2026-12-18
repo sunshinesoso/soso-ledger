@@ -2391,6 +2391,28 @@ body.is-dragging * { cursor: grabbing !important; }
 
 /* ---------------- 생활비 일일 예산 & 캘린더 주간 보기 (v1.8.0 · v1.8.2 슬림 개편) ---------------- */
 .living-card { margin-bottom: 14px; }
+/* v1.9.1 — 생활비 일일 예산 카드 기본 접힘 (제목·오늘 남은 금액 한 줄, 누르면 펼침) */
+.living-head-toggle {
+  display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  border: 0; background: transparent; text-align: left; padding: 0; cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.living-head-toggle:hover .living-chev { color: var(--primary-ink); }
+.living-head-toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; border-radius: 8px; }
+.living-head-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+/* 접힌 상태: 제목은 왼쪽, 오늘 남은 금액 + ▾는 오른쪽 끝에 묶어서 (v1.9.2) */
+.living-head-right { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+.living-h2 { font-size: 17px; font-weight: 800; color: var(--text-strong); letter-spacing: -.3px; white-space: nowrap; }
+.living-head-summary {
+  font-size: 13px; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.living-head-summary b { font-size: 17px; font-weight: 800; margin-left: 3px; color: var(--primary-ink); }
+.living-head-summary.over b { color: #d14343; }
+.living-chev { font-size: 12px; color: var(--muted); flex-shrink: 0; transition: color .12s ease; }
+.living-card.collapsed { padding-bottom: 13px; }
+.living-card.collapsed .living-head-toggle { padding: 2px 0; }
+/* 펼쳤을 때는 제목 줄 안에서만 좌측에 놓고, 오른쪽은 기준 전환·설정 버튼이 씁니다 */
+.living-head .living-head-toggle.inline { width: auto; flex: 0 1 auto; }
 .living-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
 .living-title-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .living-title-wrap h2 { margin: 0; font-size: 16px; }

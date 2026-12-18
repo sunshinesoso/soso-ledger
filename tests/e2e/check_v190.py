@@ -91,7 +91,28 @@ def desktop(browser):
     tabs = page.eval_on_selector_all('.tab', 'els => els.map(e => e.textContent.trim())')
     check('탭 7개', tabs == ['월별 가계부', '고정지출', '연간 통합', '캘린더', '통장', '자산관리', '카드'], tabs)
 
-    # 1) 월별 가계부 — 생활비 일일 예산 카드 (월 예산 기준 기본 + 검산)
+    # 1) 월별 가계부 — 생활비 일일 예산 카드는 기본 접힘, 누르면 펼쳐짐
+    check('생활비 카드: 기본 접힘', page.locator('.living-card.collapsed').count() == 1 and
+          page.locator('.living-head-toggle[aria-expanded="false"]').count() == 1)
+    v = page.inner_text('.living-card')
+    check('생활비 카드: 접힌 요약(오늘 남은 금액)', '생활비 일일 예산' in v and '오늘 남은 금액' in v and '검산' not in v, v[:200])
+    check('생활비 카드: 접힘 상태엔 내부 내용 없음',
+          page.locator('.living-card .lb-main').count() == 0 and page.locator('.living-card .lb-cross').count() == 0)
+    cg = page.evaluate("""() => {
+      const r = s => { const e = document.querySelector(s); const b = e.getBoundingClientRect();
+        return {l: b.left, r: b.right, cy: b.top + b.height / 2}; };
+      return {card: r('.living-card'), title: r('.living-h2'), sum: r('.living-head-summary'), chev: r('.living-chev'),
+              fs: getComputedStyle(document.querySelector('.living-head-summary b')).fontSize};
+    }""")
+    check('생활비 카드: 제목 왼쪽·금액+화살표 오른쪽 끝', cg['title']['l'] < cg['card']['l'] + 40 and
+          cg['sum']['l'] > cg['title']['r'] and cg['card']['r'] - cg['chev']['r'] < 22, cg)
+    check('생활비 카드: 접힌 금액 17px', cg['fs'] == '17px', cg['fs'])
+    shot(page, 'v191_monthly_desktop_collapsed.png')
+
+    page.click('.living-head-toggle')
+    page.wait_for_timeout(250)
+    check('생활비 카드: 눌러서 펼침', page.locator('.living-card.collapsed').count() == 0 and
+          page.locator('.living-head-toggle[aria-expanded="true"]').count() == 1)
     v = page.inner_text('#view')
     check('생활비 카드: 월 예산 기준(기본) 표시', '월 예산 기준(기본)' in v, v[:400])
     check('생활비 카드: 검산 줄 표시', '검산' in v and '월 예산 기준 남은 금액' in v, v[:600])
@@ -101,6 +122,13 @@ def desktop(browser):
           page.locator('#refreshBtn svg').count() == 1 and
           page.eval_on_selector('#refreshBtn', 'el => el.closest(".brand") !== null'))
     shot(page, 'v190_monthly_desktop.png')
+
+    page.click('.living-head-toggle')
+    page.wait_for_timeout(200)
+    check('생활비 카드: 다시 눌러 접힘', page.locator('.living-card.collapsed').count() == 1 and
+          page.locator('.living-card .lb-main').count() == 0)
+    page.click('.living-head-toggle')
+    page.wait_for_timeout(200)
 
     page.click('[data-action="living-mode"][data-mode="balance"]')
     page.wait_for_timeout(250)
@@ -306,7 +334,7 @@ def desktop(browser):
     page.click('[data-action="open-settings"]')
     page.wait_for_timeout(350)
     sm = page.inner_text('#modalRoot')
-    check('설정에 버전 1.9.1', '버전 1.9.1' in sm, sm[-200:])
+    check('설정에 버전 1.9.2', '버전 1.9.2' in sm, sm[-200:])
     page.click('[data-action="close-modal"]')
     page.wait_for_timeout(150)
     page.click('.tab[data-tab="monthly"]')
@@ -338,7 +366,18 @@ def mobile(browser):
     ctx, page, errs = new_page(browser, 390, 844, mobile=True)
 
     v = page.inner_text('#view')
-    check('모바일: 월 예산 기준 생활비 카드', '월 예산 기준(기본)' in v and '검산' in v, v[:400])
+    check('모바일: 생활비 카드 기본 접힘 + 오늘 남은 금액', page.locator('.living-card.collapsed').count() == 1 and
+          '오늘 남은 금액' in page.inner_text('.living-card'), page.inner_text('.living-card')[:200])
+    shot(page, 'v191_monthly_mobile_collapsed.png')
+    page.click('.living-head-toggle')
+    page.wait_for_timeout(300)
+    v = page.inner_text('#view')
+    check('모바일: 눌러서 펼친 생활비 카드', page.locator('.living-card.collapsed').count() == 0 and
+          '월 예산 기준(기본)' in v and '검산' in v, v[:400])
+    shot(page, 'v191_monthly_mobile_expanded.png')
+    page.click('.living-head-toggle')
+    page.wait_for_timeout(250)
+    check('모바일: 다시 접힘', page.locator('.living-card.collapsed').count() == 1)
     check('모바일: 새로고침 버튼 보임', page.locator('#refreshBtn').is_visible())
     shot(page, 'v190_monthly_mobile.png')
 
@@ -398,7 +437,7 @@ def mobile(browser):
 
     page.click('[data-action="open-settings"]')
     page.wait_for_timeout(400)
-    check('모바일 설정 열림', '설정' in page.inner_text('#modalRoot') and '버전 1.9.1' in page.inner_text('#modalRoot'))
+    check('모바일 설정 열림', '설정' in page.inner_text('#modalRoot') and '버전 1.9.2' in page.inner_text('#modalRoot'))
     shot(page, 'v190_settings_mobile.png')
     page.click('[data-action="close-modal"]')
     page.wait_for_timeout(150)
