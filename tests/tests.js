@@ -86,6 +86,7 @@
       [split.month.txs[0].date, split.month.txs[0].method], ['2026-12-05', '국민카드']);
     eq('영수증 일괄 저장: 원본 월은 그대로', month.txs.length, 0);
     eq('영수증 일괄 저장: 카테고리 분할', split.month.txs.map(function (t) { return t.category; }).sort(), ['생필품', '식비']);
+    eq('v193 일괄 저장: 카테고리별 receiptItems·store', [split.month.txs[0].receiptItems.length, split.month.txs[0].store], [3, '하나로마트']);
 
     var manual = C.addReceiptRows(month, {
       date: '2026-12-09', method: '현금',
@@ -93,6 +94,113 @@
     });
     eq('수동 저장: 0원 줄은 무시', manual.txs.length, 1);
     eq('수동 저장: 금액·메모', [manual.txs[0].amount, manual.txs[0].memo], [3500, '김밥']);
+    ok('수동 저장: 세부 품목 없는 줄에는 receiptItems 없음', !('receiptItems' in manual.txs[0]), manual.txs[0]);
+
+    /* ---------------------------------------------------- 영수증 품목·단가·수량 상세 (v1.9.3) */
+    var detailPayload = C.parseReceiptPayload({
+      store: '이마트 현풍점', date: '2026-12-20', total: 37300, method: '국민카드',
+      items: [
+        { name: '보조개 사과 1봉', unitPrice: 9900, qty: 1, amount: 9900, category: '식비' },
+        { name: '국산콩 부침두부 300g', unitPrice: 2400, qty: 2, amount: 4800, category: '식비' },
+        { name: '서울우유 1L', unitPrice: 2900, qty: 2, amount: 5800, category: '식비' },
+        { name: '대파 1단', unitPrice: 4000, qty: 1, amount: 4000, category: '식비' },
+        { name: '물티슈', amount: 7800, qty: 2, category: '생필품' },
+        { name: '주방세제', unitPrice: 5000, qty: 1, amount: 5000, category: '생필품' }
+      ]
+    });
+    eq('v193 파싱: 품목 단가·수량·금액 그대로',
+      detailPayload.items[1], { name: '국산콩 부침두부 300g', unitPrice: 2400, qty: 2, amount: 4800, category: '식비' });
+    eq('v193 파싱: 단가가 없으면 amount ÷ qty 반올림',
+      [detailPayload.items[4].unitPrice, detailPayload.items[4].qty, detailPayload.items[4].amount], [3900, 2, 7800]);
+    var detailDerived = C.parseReceiptPayload({
+      store: '하나로마트', total: 15000,
+      items: [
+        { name: '나누기 반올림', amount: 5000, qty: 3, category: '식비' },
+        { name: '수량 없음', amount: 4000, category: '식비' },
+        { name: '금액 없이 price', price: 3000, qty: 1, category: '식비' }
+      ]
+    });
+    eq('v193 파싱: 5000 ÷ 3 단가 반올림 1,667', [detailDerived.items[0].unitPrice, detailDerived.items[0].qty], [1667, 3]);
+    eq('v193 파싱: 수량이 없으면 기본 1·단가=금액', [detailDerived.items[1].unitPrice, detailDerived.items[1].qty], [4000, 1]);
+    eq('v193 파싱: 금액이 없으면 price를 보고 단가·수량 채움',
+      [detailDerived.items[2].amount, detailDerived.items[2].unitPrice, detailDerived.items[2].qty], [3000, 3000, 1]);
+    var totalOnlyParsed = C.parseReceiptPayload({ store: '고깃간, 구움', date: '2026-12-02', total: 99000, method: 'KB국민체크' });
+    eq('v193 파싱: 총액만 읽힌 1줄에도 단가·수량', [totalOnlyParsed.items[0].unitPrice, totalOnlyParsed.items[0].qty], [99000, 1]);
+    var detailCustomCat = C.parseReceiptPayload({
+      store: '동물병원', total: 20000,
+      items: [{ name: '사료', unitPrice: 20000, qty: 1, amount: 20000, category: '반려동물' }]
+    }, { categories: ['식비', '반려동물', '기타'] });
+    eq('v193 파싱: 추가한 카테고리 유지', detailCustomCat.items[0].category, '반려동물');
+
+    var detailRows = C.receiptRowsFromItems(detailPayload.items);
+    eq('v193 묶기: 식비 4품목·생필품 2품목 두 줄',
+      detailRows.map(function (r) { return [r.category, r.amount, r.items.length]; }), [['식비', 24500, 4], ['생필품', 12800, 2]]);
+    eq('v193 묶기: 줄 이름은 앞 3개 + 외 1개', detailRows[0].name, '보조개 사과 1봉·국산콩 부침두부 300g·서울우유 1L 외 1개');
+    eq('v193 묶기: 식비 줄 두 번째 품목', detailRows[0].items[1], { name: '국산콩 부침두부 300g', unitPrice: 2400, qty: 2, amount: 4800 });
+    eq('v193 묶기: 생필품 줄 품목', detailRows[1].items,
+      [{ name: '물티슈', unitPrice: 3900, qty: 2, amount: 7800 }, { name: '주방세제', unitPrice: 5000, qty: 1, amount: 5000 }]);
+
+    var detailSaved = C.addReceiptRows(C.normalizeMonth('2026-12', { ym: '2026-12' }), {
+      date: detailPayload.date, method: detailPayload.method, memo: detailPayload.store, store: detailPayload.store, rows: detailRows
+    });
+    eq('v193 저장: 카테고리별 2줄·합계 유지',
+      [detailSaved.txs.length, detailSaved.txs.reduce(function (s, t) { return s + t.amount; }, 0)], [2, 37300]);
+    eq('v193 저장: 식비 줄에 receiptItems·store',
+      [detailSaved.txs[0].category, detailSaved.txs[0].receiptItems.length, detailSaved.txs[0].store, detailSaved.txs[0].receiptItems[0].name],
+      ['식비', 4, '이마트 현풍점', '보조개 사과 1봉']);
+    eq('v193 저장: 생필품 줄에 receiptItems·store',
+      [detailSaved.txs[1].category, detailSaved.txs[1].receiptItems.length, detailSaved.txs[1].store], ['생필품', 2, '이마트 현풍점']);
+    eq('v193 저장: 메모는 상호명+품목 이름', detailSaved.txs[0].memo, '이마트 현풍점 보조개 사과 1봉·국산콩 부침두부 300g·서울우유 1L 외 1개');
+
+    var totalOnlyRows = C.receiptRowsFromItems(totalOnlyParsed.items);
+    var totalOnlySaved = C.addReceiptRows(C.normalizeMonth('2026-12', { ym: '2026-12' }), {
+      date: '2026-12-02', method: 'KB국민체크', memo: '고깃간, 구움', rows: totalOnlyRows
+    });
+    eq('v193 저장: 총액만 읽힌 영수증도 1품목 receiptItems',
+      [totalOnlySaved.txs[0].receiptItems.length, totalOnlySaved.txs[0].receiptItems[0].unitPrice, totalOnlySaved.txs[0].store],
+      [1, 99000, '고깃간, 구움']);
+    eq('v193 저장: 총액만 읽힌 메모는 상호명만', totalOnlySaved.txs[0].memo, '고깃간, 구움');
+
+    var mixedSaved = C.addReceiptRows(C.normalizeMonth('2026-12', { ym: '2026-12' }), {
+      date: '2026-12-20', method: '국민카드', memo: '이마트 현풍점',
+      rows: [detailRows[0], { category: '식비', name: '직접 추가', amount: 1000 }]
+    });
+    ok('v193 저장: 품목 없는 수동 줄에는 receiptItems 없음', !('receiptItems' in mixedSaved.txs[1]), mixedSaved.txs[1]);
+    eq('v193 저장: 품목 있는 줄은 store 유지', mixedSaved.txs[0].store, '이마트 현풍점');
+
+    /* 저장·동기화·백업을 거쳐도 유지 */
+    var detailState = C.normalizeState({
+      months: { '2026-12': { ym: '2026-12', txs: detailSaved.txs.concat([
+        { id: 'plain', date: '2026-12-19', type: 'expense', category: '식비', amount: 2000, method: '신한카드', memo: '메가커피' }
+      ]) } }
+    });
+    var normRows = detailState.months['2026-12'].txs;
+    eq('v193 normalizeState: receiptItems·store 유지',
+      [normRows[0].receiptItems.length, normRows[0].receiptItems[1].unitPrice, normRows[0].receiptItems[1].qty, normRows[0].store],
+      [4, 2400, 2, '이마트 현풍점']);
+    ok('v193 normalizeState: 일반 내역에는 receiptItems·store 없음',
+      !('receiptItems' in normRows[2]) && !('store' in normRows[2]), normRows[2]);
+    var legacyDetail = C.normalizeState({
+      months: { '2026-12': { ym: '2026-12', txs: [{
+        id: 'legacy', date: '2026-12-20', type: 'expense', category: '식비', amount: 5800, method: '국민카드', memo: '이마트',
+        store: '이마트', receiptItems: [{ name: '서울우유 1L', amount: 5800, qty: 2 }]
+      }] } }
+    });
+    eq('v193 normalizeState: 단가 빠진 receiptItems는 역산',
+      legacyDetail.months['2026-12'].txs[0].receiptItems[0], { name: '서울우유 1L', unitPrice: 2900, qty: 2, amount: 5800 });
+    var detailExport = JSON.parse(JSON.stringify(C.exportState(detailState)));
+    var detailImported = C.importState(detailExport, detailState);
+    eq('v193 내보내기·불러오기: receiptItems·store 유지',
+      [detailImported.months['2026-12'].txs[0].receiptItems.length, detailImported.months['2026-12'].txs[0].store],
+      [4, '이마트 현풍점']);
+    var detailCL = root.SosoCloud;
+    if (detailCL && detailCL.makeDoc) {
+      var detailDoc = detailCL.makeDoc(detailState, { now: 1000, deviceId: 'PC' });
+      var detailRe = C.normalizeState(JSON.parse(JSON.stringify(detailDoc.state)));
+      eq('v193 클라우드 문서 왕복: receiptItems·store 유지',
+        [detailRe.months['2026-12'].txs[1].receiptItems.length, detailRe.months['2026-12'].txs[1].store],
+        [2, '이마트 현풍점']);
+    }
 
     /* ---------------------------------------------------- 고정지출 소계·초과 */
     var fixedMonth = C.normalizeMonth('2026-12', {

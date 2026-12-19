@@ -2649,3 +2649,88 @@ body.is-dragging * { cursor: grabbing !important; }
   .acc-toolbar { justify-content: flex-start; }
   .living-head-actions { width: 100%; justify-content: space-between; }
 }
+
+/* ================================================================== 영수증 품목 상세 (v1.9.3) */
+/* 목록의 ≡ 배지 — 영수증으로 저장한 줄의 내용 칸 앞에 붙습니다 */
+.receipt-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  margin-right: 5px;
+  padding: 0 5px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  vertical-align: -3px;
+  letter-spacing: -1px;
+}
+.receipt-count {
+  margin-left: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+table.tx-list tr.tx-receipt-row { cursor: pointer; }
+table.tx-list tr.tx-receipt-row:hover { background: var(--surface-2); }
+
+/* 품목 상세 모달 — 카테고리 배지 · 날짜·결제수단 · 상호명 제목 · 품목 표 · 합계 */
+.modal.receipt-detail {
+  width: min(460px, 100%);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.rd-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.rd-head-main { min-width: 0; }
+.rd-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 5px; }
+.rd-meta .chip { border-radius: 999px; font-weight: 700; padding: 2px 9px; }
+.rd-date { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.rd-title { margin: 0; font-size: 17px; font-weight: 700; color: var(--text-strong); letter-spacing: -.3px; word-break: break-word; }
+.receipt-detail .close-x { flex: 0 0 auto; }
+.rd-table-wrap { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+table.rd-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+table.rd-table th {
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+table.rd-table td { padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+table.rd-table tbody tr:last-child td { border-bottom: 0; }
+.rd-name { text-align: left; }
+table.rd-table td.rd-name { font-weight: 600; color: var(--text-strong); word-break: break-word; }
+.rd-unit { text-align: right; color: var(--muted); white-space: nowrap; padding-left: 6px; padding-right: 6px; }
+.rd-qty { text-align: center; width: 44px; white-space: nowrap; padding-left: 4px; padding-right: 4px; }
+.rd-amt { text-align: right; white-space: nowrap; }
+table.rd-table td.rd-amt { font-weight: 700; }
+table.rd-table tfoot td {
+  background: var(--primary-soft);
+  border-top: 1px solid var(--primary-soft-2);
+  border-bottom: 0;
+  color: var(--primary-ink);
+  font-weight: 700;
+  padding: 10px;
+}
+table.rd-table tfoot td.rd-sum-amt { font-weight: 800; }
+.rd-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.rd-actions .btn { padding: 8px 14px; border-radius: 10px; }
+.rd-edit-btn { border-color: var(--line-strong); color: var(--text); }
+@media (max-width: 480px) {
+  .modal.receipt-detail { padding: 16px; gap: 12px; }
+  .rd-title { font-size: 16px; }
+  table.rd-table { font-size: 12px; }
+  table.rd-table th, table.rd-table td { padding: 8px 7px; }
+  table.rd-table .rd-qty { width: 32px; }
+  .rd-actions .btn { flex: 1 1 auto; justify-content: center; }
+}

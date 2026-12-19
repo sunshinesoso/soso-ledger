@@ -8,7 +8,7 @@
   var C = window.SosoCore;
   var CL = window.SosoCloud || null;
   /* 설정 화면에 보이는 앱 버전 — sw.js 의 CACHE_NAME 과 함께 올립니다. */
-  var APP_VERSION = '1.9.2';
+  var APP_VERSION = '1.9.3';
   var STORE_KEY = 'soso-ledger:data:v1';
   var UI_KEY = 'soso-ledger:ui:v1';
   /* 동기화 기기 ID·마지막 동기화 시각은 '데이터'가 아니라 기기 정보라 따로 둡니다(클라우드로 나가지 않음) */
@@ -562,7 +562,9 @@
         method: t.method || '', amount: t.amount, type: t.type, inst: t.inst || null,
         from: t.from || '', to: t.to || '', savings: !!t.includeInSavings,
         attrYm: t.attrYm || '', oneTime: !!t.oneTime, excludeFromBudget: !!t.excludeFromBudget,
-        refundAccountId: t.refundAccountId || ''
+        refundAccountId: t.refundAccountId || '',
+        receiptItems: (Array.isArray(t.receiptItems) && t.receiptItems.length) ? t.receiptItems : null,
+        store: t.store || ''
       });
     });
     var f = ui.filter;
@@ -583,6 +585,7 @@
         if (r.type === 'transfer') hay += ' ' + transferLabel(r);
         if (r.savings) hay += ' 저축';
         if (r.type === 'income' && r.to) hay += ' ' + accountName(r.to);
+        if (r.receiptItems) hay += ' ' + r.receiptItems.map(function (it) { return it.name || ''; }).join(' ') + ' ' + (r.store || '');
         if (hay.indexOf(q) < 0) return false;
       }
       return true;
@@ -607,6 +610,10 @@
           '<button type="button" class="btn ghost sm" data-action="del-tx" data-id="' + esc(r.id) + '" aria-label="삭제">×</button>'
         : '<button type="button" class="btn ghost sm" data-action="goto-fixed" aria-label="고정지출에서 수정">✎</button>';
       var instBadge = r.inst ? '<span class="badge-inst">' + esc(C.instLabel(r.inst)) + '</span>' : '';
+      /* v1.9.3 — 영수증으로 저장한 줄에는 내용 앞에 ≡ 배지와 품목 수를 붙이고, 행을 누르면 품목 상세가 열립니다. */
+      var hasReceipt = r.kind === 'tx' && Array.isArray(r.receiptItems) && r.receiptItems.length > 0;
+      var receiptBadge = hasReceipt ? '<span class="receipt-badge" title="영수증 품목 보기" aria-hidden="true">≡</span>' : '';
+      var receiptCount = hasReceipt ? '<span class="receipt-count">(' + r.receiptItems.length + '품목)</span>' : '';
       var extraBadges = '';
       if (r.kind === 'tx' && r.type === 'expense') {
         if (r.amount < 0) extraBadges += '<span class="badge-refund">환급</span>';
@@ -632,10 +639,13 @@
           '</tr>';
       }
       /* v1.6.16 — 고정지출 행은 카테고리 열에 실제 카테고리(주거·공과금·구독…)를, 내용 열 항목명 옆에 ‘고정지출’ 배지를 붙입니다 */
-      return '<tr' + (r.kind === 'fixed' ? ' class="tr-fixed"' : '') + '>' +
+      var rowAttr = hasReceipt
+        ? ' class="tx-receipt-row" data-action="open-receipt" data-id="' + esc(r.id) + '"'
+        : (r.kind === 'fixed' ? ' class="tr-fixed"' : '');
+      return '<tr' + rowAttr + '>' +
         '<td class="date-cell tiny muted">' + esc(dateLabel) + '</td>' +
         '<td>' + categoryChip(r.category || '기타') + '</td>' +
-        '<td class="memo-cell">' + esc(r.memo || '–') + (r.kind === 'fixed' ? '<span class="badge-fixed">고정지출</span>' : '') + instBadge + extraBadges + incomeNote + '</td>' +
+        '<td class="memo-cell">' + receiptBadge + esc(r.memo || '–') + receiptCount + (r.kind === 'fixed' ? '<span class="badge-fixed">고정지출</span>' : '') + instBadge + extraBadges + incomeNote + '</td>' +
         '<td class="tiny muted">' + esc(r.method || '–') + '</td>' +
         '<td class="num ' + (isIncome || (!isTransfer && r.amount < 0) ? 'pos' : 'neg') + '">' + amt + '</td>' +
         '<td class="act-cell">' + actions + '</td>' +
@@ -2952,6 +2962,9 @@
     if (found.type !== 'expense') {
       delete found.attrYm; delete found.refundAccountId; delete found.applyToBudget;
       delete found.oneTime; delete found.excludeFromBudget;
+      /* 지출이 아닌 구분으로 바꾸면 영수증 세부 품목·상호명도 지웁니다(v1.9.3).
+         금액·카테고리만 고칠 때는 patch 에 이 칸들이 없어 그대로 남습니다. */
+      delete found.receiptItems; delete found.store;
     }
     target.txs.push(found);
     return found;
@@ -3174,12 +3187,15 @@
     '너는 한국 가계부 앱 "소소 가계부"의 영수증 인식 도우미다.',
     '사진 속 영수증 한 장을 읽고 아래 JSON만 출력해라. 설명이나 코드블록 표시 없이 JSON 객체 하나만.',
     '',
-    '{"store":"상호명","date":"YYYY-MM-DD","total":총 결제금액(정수),"method":"결제수단","items":[{"name":"품목명","amount":금액(정수),"category":"큰 분류"}]}',
+    '{"store":"상호명","date":"YYYY-MM-DD","total":총 결제금액(정수),"method":"결제수단","items":[{"name":"품목명","unitPrice":단가(정수),"qty":수량(정수),"amount":금액(정수),"category":"큰 분류"}]}',
     '',
     '가장 중요한 것:',
     '- 품목을 한 줄씩 다 읽지 못해도 된다. 대신 상호명(store)·날짜(date)·최종 결제금액(total)·결제수단(method)은 반드시 채운다.',
     '- total 은 영수증의 최종 결제금액이다(할인·부가세 반영, 숫자만, 원 단위 정수).',
-    '- 품목이 흐리거나 안 보여도 total 은 절대 비우지 않는다. 그럴 때는 items 에 {"name":"상호명 또는 영수증 합계","amount":total,"category":"큰 분류"} 한 줄만 넣는다.',
+    '- 각 품목에는 품목명(name)·단가(unitPrice)·수량(qty)·금액(amount)·큰 분류(category)를 모두 채운다.',
+    '- 금액(amount)은 그 품목 줄의 합계(단가×수량, 원 단위 정수)다. 예: "국산콩 부침두부 300g 2,400원 2개 4,800원" → unitPrice 2400, qty 2, amount 4800.',
+    '- 수량(qty)이 안 적혀 있으면 1(정수)로 둔다. 단가(unitPrice)가 안 보이면 amount ÷ qty 를 반올림해 채운다.',
+    '- 품목이 흐리거나 안 보여도 total 은 절대 비우지 않는다. 그럴 때는 items 에 {"name":"상호명 또는 영수증 합계","unitPrice":total,"qty":1,"amount":total,"category":"큰 분류"} 한 줄만 넣는다.',
     '',
     '큰 분류(category) 규칙 — 품목이 잘 안 보이면 상호명만 보고 정한다:',
     '- 식당·고깃집·카페·분식·베이커리·치킨·피자·반찬·마트·정육·식품점 → 식비',
@@ -3214,6 +3230,55 @@
      설정에서 추가한 카테고리를 살리도록 현재 카테고리 목록을 넘깁니다. */
   function parseReceiptPayload(raw) { return C.parseReceiptPayload(raw, { categories: expenseCategories() }); }
   function receiptRowsFromItems(items) { return C.receiptRowsFromItems(items); }
+
+  /* v1.9.3 — 영수증으로 저장한 내역 줄을 눌렀을 때 여는 품목·단가·수량·금액 상세 모달.
+     시안: 카테고리 배지 · 날짜·결제수단 · ‘{상호명} 영수증 품목’ 제목 · 품목 표 · 카테고리 합계. */
+  function openReceiptDetailModal(tx) {
+    if (!tx || !Array.isArray(tx.receiptItems) || !tx.receiptItems.length) return;
+    var items = tx.receiptItems.map(function (it) { return C.normalizeReceiptItem(it); });
+    var store = String(tx.store || '').trim();
+    var base = store || String(tx.memo || '').trim();
+    var title = base ? (base + ' 영수증 품목') : '영수증 품목';
+    var metaBits = [];
+    if (tx.date) metaBits.push(String(tx.date).slice(0, 10));
+    if (tx.method) metaBits.push(String(tx.method));
+    var meta = metaBits.join(' · ');
+    var cat = tx.category || '기타';
+    var totalAmt = Math.abs(C.num(tx.amount));
+    var rows = items.map(function (it) {
+      var unit = it.unitPrice ? C.won(it.unitPrice) + '원' : '–';
+      return '<tr>' +
+        '<td class="rd-name">' + esc(it.name || '품목') + '</td>' +
+        '<td class="rd-unit">' + unit + '</td>' +
+        '<td class="rd-qty">' + esc(String(it.qty || 1)) + '</td>' +
+        '<td class="rd-amt">' + C.won(it.amount) + '원</td>' +
+        '</tr>';
+    }).join('');
+    var html =
+      '<div class="modal receipt-detail" role="dialog" aria-modal="true" aria-label="' + esc(title) + '">' +
+        '<div class="rd-head">' +
+          '<div class="rd-head-main">' +
+            '<div class="rd-meta">' + categoryChip(cat) +
+              (meta ? '<span class="rd-date">' + esc(meta) + '</span>' : '') + '</div>' +
+            '<h3 class="rd-title">' + esc(title) + '</h3>' +
+          '</div>' +
+          '<button type="button" class="close-x" data-action="close-modal" aria-label="닫기">✕</button>' +
+        '</div>' +
+        '<div class="rd-table-wrap">' +
+          '<table class="rd-table">' +
+            '<thead><tr><th class="rd-name">품목</th><th class="rd-unit">단가</th><th class="rd-qty">수량</th><th class="rd-amt">금액</th></tr></thead>' +
+            '<tbody>' + rows + '</tbody>' +
+            '<tfoot><tr><td class="rd-name rd-sum-label" colspan="3">' + esc(cat) + ' 합계 (' + items.length + '개 품목)</td>' +
+              '<td class="rd-amt rd-sum-amt">' + C.won(totalAmt) + '원</td></tr></tfoot>' +
+          '</table>' +
+        '</div>' +
+        '<div class="rd-actions">' +
+          '<button type="button" class="btn rd-edit-btn" data-action="receipt-detail-edit" data-id="' + esc(tx.id) + '">✎ 내역 수정</button>' +
+          '<button type="button" class="btn primary" data-action="close-modal">닫기</button>' +
+        '</div>' +
+      '</div>';
+    openModal(html);
+  }
 
   function geminiEndpoint(model, key) {
     return 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) +
@@ -3420,7 +3485,10 @@
       '<div class="field"><label>영수증 총액</label><input type="text" inputmode="numeric" data-action="receipt-total" value="' + (expected ? C.won(expected) : '') + '" placeholder="합계 검증용"></div>' +
       '<div class="total-check ' + checkClass + '"><span>' + checkMsg + '</span><span class="sum">' + C.won(sum) + '원</span></div>' +
       (r.items.length ? '<details class="card-sub"><summary>AI가 읽은 품목 보기</summary><div class="tiny" style="margin-top:6px;line-height:1.7">' +
-        r.items.map(function (it) { return esc(it.category) + ' · ' + esc(it.name) + ' ' + C.won(it.amount) + '원'; }).join('<br>') + '</div></details>' : '');
+        r.items.map(function (it) {
+          var qtyNote = (it.qty && it.qty > 1) ? (' (' + C.won(it.unitPrice) + '원 × ' + it.qty + ')') : '';
+          return esc(it.category) + ' · ' + esc(it.name) + ' ' + C.won(it.amount) + '원' + qtyNote;
+        }).join('<br>') + '</div></details>' : '');
   }
 
   function renderReceiptModal() {
@@ -5724,6 +5792,19 @@
         var mm = ensureMonth(ui.ym);
         var tx = mm.txs.filter(function (t) { return t.id === mid; })[0];
         if (tx) openTxModal({ tx: tx });
+        break;
+      }
+      /* v1.9.3 — 영수증 품목 상세 모달 열기 / 상세에서 내역 수정으로 전환 */
+      case 'open-receipt': {
+        var otx = findTxById(el.getAttribute('data-id'));
+        if (otx) openReceiptDetailModal(otx);
+        break;
+      }
+      case 'receipt-detail-edit': {
+        var etx = findTxById(el.getAttribute('data-id'));
+        if (!etx) break;
+        closeModal();
+        openTxModal({ tx: etx });
         break;
       }
       case 'del-tx': {

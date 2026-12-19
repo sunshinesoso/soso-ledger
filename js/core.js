@@ -789,6 +789,13 @@
       if (o.oneTime) tx.oneTime = true;
       if (o.excludeFromBudget) tx.excludeFromBudget = true;
       if (String(o.autoTransferId || '')) tx.autoTransferId = String(o.autoTransferId);
+      /* v1.9.3 — 영수증으로 저장한 줄의 세부 품목(이름·단가·수량·금액)과 상호명.
+         없던 기록에는 이 칸을 만들지 않아 저장 파일·클라우드 비교가 그대로입니다. */
+      if (Array.isArray(o.receiptItems) && o.receiptItems.length) {
+        var rlines = o.receiptItems.map(normalizeReceiptItem).filter(function (x) { return x.amount > 0; });
+        if (rlines.length) tx.receiptItems = rlines;
+      }
+      if (String(o.store || '').trim()) tx.store = String(o.store).trim();
     }
     /* 할부로 나눠 담은 내역이면 회차 정보를 남깁니다(저장·동기화 뒤에도 유지).
        일반 내역에는 이 칸을 만들지 않아 저장 파일이 불필요하게 커지지 않습니다. */
@@ -2967,6 +2974,27 @@
     return m[1] + '-' + pad2(Number(m[2])) + '-' + pad2(Number(m[3]));
   }
 
+  /* 영수증 품목 한 줄 정리 (v1.9.3) — 품목명·단가·수량·금액.
+     · qty: 수량(정수). 없거나 0 이하면 기본 1
+     · unitPrice: 단가(원 단위 정수). 없으면 amount ÷ qty 를 반올림해 채웁니다
+     · amount: 줄 금액(원 단위 정수) */
+  function normalizeReceiptItem(it) {
+    var o = it || {};
+    var qtyRaw = o.qty != null ? o.qty : (o.quantity != null ? o.quantity : (o.count != null ? o.count : 1));
+    var qty = Math.round(Math.abs(num(qtyRaw)));
+    if (!(qty > 0)) qty = 1;
+    var amount = Math.abs(Math.round(num(o.amount != null ? o.amount : o.price)));
+    var unitRaw = o.unitPrice != null ? o.unitPrice : (o.unit_price != null ? o.unit_price : o.unit);
+    var unitPrice = Math.round(Math.abs(num(unitRaw)));
+    if (!(unitPrice > 0)) unitPrice = Math.round(amount / qty);
+    return {
+      name: String(o.name || o.item || '품목'),
+      unitPrice: unitPrice,
+      qty: qty,
+      amount: amount
+    };
+  }
+
   /* AI가 준 JSON(문자열)에서 영수증 한 장을 뽑습니다.
      품목을 못 읽어도 상호명·총액만 있으면 큰 분류 1줄로 살립니다.
      opts.categories 에 그 사용자의 지출 카테고리 목록을 넘기면, 목록에 없는 분류만 '기타'로 둡니다
@@ -2991,9 +3019,12 @@
       var category = normalizeCategoryName(String(o.category || o.cat || '').trim());
       if (cats.indexOf(category) < 0) category = DEFAULT_EXPENSE_CATEGORY;
       if (category === DEFAULT_EXPENSE_CATEGORY && inferred !== DEFAULT_EXPENSE_CATEGORY) category = inferred;
+      var line = normalizeReceiptItem(o);
       return {
-        name: String(o.name || o.item || '품목'),
-        amount: Math.abs(num(o.amount != null ? o.amount : o.price)),
+        name: line.name,
+        unitPrice: line.unitPrice,
+        qty: line.qty,
+        amount: line.amount,
         category: category
       };
     }).filter(function (it) { return it.amount > 0; });
@@ -3001,7 +3032,7 @@
     var total = Math.abs(num(data.total));
     if (!items.length && total > 0) {
       /* 품목을 못 읽었어도 총액은 살립니다 — 상호명으로 큰 분류를 정해 1줄 */
-      items = [{ name: '영수증 합계', amount: total, category: inferred }];
+      items = [{ name: '영수증 합계', unitPrice: total, qty: 1, amount: total, category: inferred }];
     }
 
     return {
@@ -3013,13 +3044,16 @@
     };
   }
 
-  /* 품목 목록 → 영수증 모달의 줄(카테고리별 합계). */
+  /* 품목 목록 → 영수증 모달의 줄(카테고리별 합계).
+     v1.9.3 — 각 줄에 그 카테고리로 묶인 세부 품목(items: 이름·단가·수량·금액)을 함께 실어
+     저장된 내역에서 ‘영수증 품목 상세’를 열 수 있게 합니다. */
   function receiptRowsFromItems(items) {
     return groupReceiptItems(items).map(function (g) {
       return {
         category: g.category,
         name: g.names.length > 3 ? (g.names.slice(0, 3).join('·') + ' 외 ' + (g.names.length - 3) + '개') : g.names.join('·'),
-        amount: g.amount
+        amount: g.amount,
+        items: g.items.map(function (x) { return { name: x.name, unitPrice: x.unitPrice, qty: x.qty, amount: x.amount }; })
       };
     });
   }
@@ -3030,10 +3064,14 @@
     var order = [];
     (items || []).forEach(function (it) {
       var cat = (it && it.category) || '기타';
-      if (!map[cat]) { map[cat] = { category: cat, amount: 0, count: 0, names: [] }; order.push(cat); }
+      if (!map[cat]) { map[cat] = { category: cat, amount: 0, count: 0, names: [], items: [] }; order.push(cat); }
       map[cat].amount += num(it && it.amount);
       map[cat].count += 1;
       if (it && it.name) map[cat].names.push(String(it.name));
+      if (it) {
+        var line = normalizeReceiptItem(it);
+        if (line.amount > 0) map[cat].items.push(line);
+      }
     });
     return order.map(function (c) { return map[c]; }).filter(function (g) { return g.amount !== 0; })
       .sort(function (a, b) { return b.amount - a.amount; });
@@ -3061,11 +3099,12 @@
     var rows = (o.rows || []).filter(function (r) { return num(r && r.amount) > 0; });
     var method = o.method || '';
     var memoPrefix = o.memo || '';
+    var store = String(o.store != null ? o.store : memoPrefix).trim();
     var newTxs = rows.map(function (r, i) {
       var name = r.memo || r.name || '';
       /* 품목 대신 '영수증 합계'만 읽힌 경우 상호명과 겹치므로 상호명만 메모로 둡니다 */
       var memo = (name === '영수증 합계' && memoPrefix) ? memoPrefix : (memoPrefix ? (memoPrefix + ' ' + name).trim() : name);
-      return {
+      var tx = {
         id: uid('tx'),
         date: date,
         type: 'expense',
@@ -3076,6 +3115,15 @@
         source: 'receipt',
         seq: i
       };
+      /* v1.9.3 — 카테고리로 묶인 세부 품목(이름·단가·수량·금액)과 상호명을 내역에 함께 저장합니다.
+         이 칸이 있어야 목록의 ≡ 배지와 영수증 품목 상세 모달이 열립니다. */
+      var lines = Array.isArray(r.receiptItems) ? r.receiptItems : (Array.isArray(r.items) ? r.items : null);
+      if (lines && lines.length) {
+        var clean = lines.map(normalizeReceiptItem).filter(function (x) { return x.amount > 0; });
+        if (clean.length) tx.receiptItems = clean;
+      }
+      if (store) tx.store = store;
+      return tx;
     });
     return Object.assign({}, base, { txs: base.txs.concat(newTxs) });
   }
@@ -3134,7 +3182,7 @@
     var o = opts || {};
     var groups = groupReceiptItems(o.items);
     var rows = groups.map(function (g) {
-      return { category: g.category, amount: g.amount, memo: g.names.join(', ') };
+      return { category: g.category, amount: g.amount, memo: g.names.join(', '), items: g.items };
     });
     return { month: addReceiptRows(month, Object.assign({}, o, { rows: rows })), rows: rows };
   }
@@ -3664,6 +3712,7 @@
     isModelUnavailableError: isModelUnavailableError, tryGeminiModels: tryGeminiModels,
     inferCategoryFromStore: inferCategoryFromStore,
     extractJson: extractJson, parseReceiptPayload: parseReceiptPayload,
+    normalizeReceiptItem: normalizeReceiptItem,
     receiptRowsFromItems: receiptRowsFromItems,
     copyFixedStructure: copyFixedStructure,
     previousFixedMonth: previousFixedMonth,
