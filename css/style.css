@@ -2734,3 +2734,50 @@ table.rd-table tfoot td.rd-sum-amt { font-weight: 800; }
   table.rd-table .rd-qty { width: 32px; }
   .rd-actions .btn { flex: 1 1 auto; justify-content: center; }
 }
+
+/* ================================================================== 카드별 접기 + 할부 모아보기 접기·합계 (v1.9.4) */
+.card-toolbar { justify-content: space-between; align-items: center; }
+.card-toolbar > .tiny { line-height: 1.35; }
+
+/* 카드 한 장 — 헤더(.acc-head)를 누르면 접기/펼치기, 오른쪽에 금액·결제일·화살표 */
+.acc-card-bill .acc-head {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+  cursor: pointer; user-select: none;
+}
+.acc-card-bill .bill-head-right {
+  display: flex; align-items: flex-start; gap: 6px; margin-left: auto; text-align: right;
+}
+.acc-card-bill .bill-head-right .bill-head { margin-left: 0; }
+.acc-card-bill .bill-head-right .acc-chev { margin-top: 3px; font-size: 13px; color: var(--muted); }
+.card.acc-card-bill:not(.acc-collapsed) { border-color: var(--primary); }
+.acc-card-bill.acc-collapsed { padding-bottom: 12px; }
+.acc-card-bill.acc-collapsed header { margin-bottom: 0 !important; }
+
+/* 할부 모아보기 — 헤더(버튼) + 항상 보이는 합계 요약 + 펼쳤을 때만 개별 목록 */
+.inst-head-toggle {
+  display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  row-gap: 2px; border: 0; background: transparent; padding: 0; margin: 0 0 12px;
+  text-align: left; cursor: pointer; color: inherit; user-select: none;
+}
+.inst-head-toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 8px; }
+.inst-head-toggle h2 { margin: 0; font-size: 15px; letter-spacing: -.3px; color: var(--text-strong); }
+.inst-head-right { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.inst-head-right .hint { font-size: 11.5px; color: var(--muted); }
+.inst-chev { display: inline-block; font-size: 12px; color: var(--muted); }
+.card.inst-card.inst-open { border-color: var(--primary); }
+.inst-summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap;
+  background: var(--primary-soft); border: 1px solid var(--primary); border-radius: 14px;
+  padding: 11px 14px; margin-bottom: 10px;
+}
+.inst-sum-left { font-size: 12px; color: var(--muted); }
+.inst-sum-left b { color: var(--text-strong); font-weight: 800; }
+.inst-sum-right { display: flex; align-items: stretch; gap: 12px; margin-left: auto; font-variant-numeric: tabular-nums; }
+.inst-sum-pill { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.inst-sum-pill + .inst-sum-pill { border-left: 1px solid var(--line); padding-left: 12px; }
+.inst-sum-label { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.inst-sum-pill b { font-size: 15px; font-weight: 800; color: var(--text-strong); white-space: nowrap; }
+.inst-sum-pill.total .inst-sum-label { color: var(--primary-ink); }
+.inst-sum-pill.total b { color: var(--danger); }
+.inst-list { display: flex; flex-direction: column; gap: 8px; }
+.inst-list .inst-item + .inst-item { margin-top: 0; }

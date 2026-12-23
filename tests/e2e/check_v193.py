@@ -7,7 +7,7 @@
   - 닫기(버튼·✕)·바깥 클릭으로 닫힘, ✎ 내역 수정 → 상세 닫고 내역 수정 모달로 전환
   - 금액·카테고리를 수정해 저장해도 receiptItems·store 가 그대로 남음
   - receiptItems 가 없는 일반 내역 줄은 배지·클릭 동작 없음
-  - 설정에 버전 1.9.3 · 콘솔/페이지 오류 0건 · 스크린샷은 tests/e2e/shots/ 에 저장
+  - 설정에 현재 버전(1.9.4) · 콘솔/페이지 오류 0건 · 스크린샷은 tests/e2e/shots/ 에 저장
 
 실행:
     python3 tests/e2e/check_v193.py            # 로컬 파일을 띄워 검사
@@ -314,7 +314,7 @@ def desktop(browser):
     page.click('[data-action="open-settings"]')
     page.wait_for_timeout(350)
     sm = page.inner_text('#modalRoot')
-    check('설정에 버전 1.9.3', '버전 1.9.3' in sm, sm[-200:])
+    check('설정에 버전 1.9.4', '버전 1.9.4' in sm, sm[-200:])
     page.click('[data-action="close-modal"]')
     page.wait_for_timeout(150)
 

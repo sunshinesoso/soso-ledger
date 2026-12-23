@@ -80,6 +80,14 @@ def expand_bank(page):
         page.wait_for_timeout(300)
 
 
+def expand_cards(page):
+    """v1.9.4 — 카드 탭의 카드도 기본 접힘입니다. 검사 전에 펼칩니다."""
+    page.wait_for_timeout(250)
+    if page.locator('.acc-card-bill.acc-collapsed').count():
+        page.click('[data-action="card-toggle-all"]')
+        page.wait_for_timeout(250)
+
+
 def desktop(browser, base):
     ctx = browser.new_context(viewport={'width': 1440, 'height': 940}, locale='ko-KR')
     page = ctx.new_page()
@@ -105,6 +113,7 @@ def desktop(browser, base):
     page.select_option('#accLinkedBank', 'acc-fixed')
     page.click('[data-action="account-save"]')
     page.wait_for_timeout(400)
+    expand_cards(page)
     body = page.inner_text('#view')
     check('카드 추가 후 카드 1장', '국민카드' in body and '11월 사용액' in body, body[:400])
     check('결제일·연결 통장 표시', '결제일 25일' in body and '고정지출 통장' in body, body[:400])
@@ -206,6 +215,7 @@ def desktop(browser, base):
     page.click('[data-action="close-modal"]')
     page.click('.tab[data-tab="card"]')
     page.wait_for_timeout(300)
+    expand_cards(page)
     body = page.inner_text('#view')
     check('새로고침 뒤 카드 유지', '국민카드' in body and '통신비 할인' in body, body[:300])
     check('데스크톱 콘솔 오류 없음', not errs, errs[:5])
@@ -229,6 +239,7 @@ def mobile(browser, base):
     page.select_option('#accLinkedBank', 'acc-fixed')
     page.click('[data-action="account-save"]')
     page.wait_for_timeout(400)
+    expand_cards(page)
     page.click('.acc-card-bill [data-action="card-prepay"]')
     page.wait_for_timeout(250)
     page.fill('#prepayAmount', '30000')

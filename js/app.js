@@ -8,7 +8,7 @@
   var C = window.SosoCore;
   var CL = window.SosoCloud || null;
   /* 설정 화면에 보이는 앱 버전 — sw.js 의 CACHE_NAME 과 함께 올립니다. */
-  var APP_VERSION = '1.9.3';
+  var APP_VERSION = '1.9.4';
   var STORE_KEY = 'soso-ledger:data:v1';
   var UI_KEY = 'soso-ledger:ui:v1';
   /* 동기화 기기 ID·마지막 동기화 시각은 '데이터'가 아니라 기기 정보라 따로 둡니다(클라우드로 나가지 않음) */
@@ -336,6 +336,9 @@
       rtOpen: false,
       accOpen: {},
       accAllOpen: false,
+      /* v1.9.4 — 카드 탭의 할부 모아보기도 기본 접힘(헤더를 누르면 펼침).
+         카드별 접힘/펼침은 통장과 같은 ui.accOpen[계좌 id]를 씁니다(카드 id와 통장 id는 서로 달라요). */
+      instOpen: false,
       /* v1.9.1 — 생활비 일일 예산 카드는 기본 접힘(제목·오늘 남은 금액만 한 줄).
          화면을 새로 열면 다시 접히고, 같은 화면에서 펼쳤다면 그대로 둡니다(저장하지 않음). */
       livingCollapsed: true
@@ -1915,6 +1918,8 @@
     var linkedBank = acc.linkedBankId ? accountById(acc.linkedBankId) : null;
     var subLine = '출금 통장: ' + (linkedBank ? esc(linkedBank.name) : '설정 안 함') +
       ' · 결제일 ' + (day ? day + '일' : '미설정');
+    /* v1.9.4 — 카드도 통장처럼 기본은 접힘. 헤더를 누르면 청구서 내역이 펼쳐집니다. */
+    var open = !!ui.accOpen[acc.id];
 
     var adjs = (acc.adjustments || []).filter(function (a) { return a.ym === ym; });
     var adjRows = adjs.map(function (a) {
@@ -1927,13 +1932,21 @@
       ? '<div class="bill-line over-note"><span>차감이 사용액보다 ' + C.won(-bill.raw) + '원 많아 0원으로 보여 줘요</span><span></span><span></span></div>'
       : '';
 
-    return '<section class="card acc-card acc-card-bill" data-drag-item="account" data-drag-id="' + esc(acc.id) + '">' +
-      accountGripHTML() +
-      '<header><div><div class="acc-name"><span class="badge-kind card">' +
+    var head = '<header class="acc-head" data-action="acc-toggle" data-id="' + esc(acc.id) + '" role="button" tabindex="0" aria-expanded="' + open + '" title="눌러서 펼치기/접기">' +
+      '<div class="acc-head-main"><div class="acc-name"><span class="badge-kind card">' +
       C.accountKindLabel(acc.kind) + '</span>' + esc(acc.name) + '</div>' +
       '<div class="tiny muted">' + subLine + '</div></div>' +
-      '<div class="bill-head"><div class="bill-amount">' + (bill.due ? '-' : '') + C.won(bill.due) + '<small>원</small></div>' +
-      '<div class="bill-when">' + esc(p.month + '월 ' + (day ? day + '일 결제 예정' : '청구일 미설정')) + '</div></div></header>' +
+      '<div class="bill-head-right"><div class="bill-head"><div class="bill-amount">' + (bill.due ? '-' : '') + C.won(bill.due) + '<small>원</small></div>' +
+      '<div class="bill-when">' + esc(p.month + '월 ' + (day ? day + '일 결제 예정' : '청구일 미설정')) + '</div></div>' +
+      '<span class="acc-chev" aria-hidden="true">' + (open ? '▴' : '▾') + '</span></div></header>';
+
+    if (!open) {
+      return '<section class="card acc-card acc-card-bill acc-collapsed" data-drag-item="account" data-drag-id="' + esc(acc.id) + '">' +
+        accountGripHTML() + head + '</section>';
+    }
+
+    return '<section class="card acc-card acc-card-bill" data-drag-item="account" data-drag-id="' + esc(acc.id) + '">' +
+      accountGripHTML() + head +
       '<div class="bill-box"><div class="bill-box-left">' +
       '<div class="bill-box-title">' + esc(prevP.month + '월 사용액 (' + prevP.month + '.01 ~ ' + prevP.month + '.' + prevLast + ')') + '</div>' +
       '<div class="bill-box-sub">일반 지출 ' + C.won(bill.usage.tx) + '원 + 고정지출 ' + C.won(bill.usage.fixed) + '원</div></div>' +
@@ -1957,10 +1970,29 @@
       '</section>';
   }
 
-  /* 할부 모아보기 — 진행 중인 할부를 카드·회차와 함께 한 곳에 */
+  /* 할부 모아보기 (v1.9.4) — 기본은 접힘. 헤더 아래 합계 요약은 접혀 있어도 항상 보이고,
+     헤더를 누르면 기존 개별 할부 목록이 펼쳐집니다. */
   function installmentSectionHTML(ym) {
     var all = C.installmentSummary(state.months, ym);
     var list = all.filter(function (g) { return !g.done; });
+    var open = !!ui.instOpen;
+    var monthlySum = list.reduce(function (s, g) { return s + C.num(g.monthly); }, 0);
+    var remainSum = list.reduce(function (s, g) { return s + C.num(g.remainingAmount); }, 0);
+    var hint = '진행 중인 할부만 보여 줘요 · ' + C.parseYM(ym).month + '월 기준';
+    var head = list.length
+      ? '<button type="button" class="inst-head-toggle" data-action="inst-toggle" aria-expanded="' + open + '" title="눌러서 펼치기/접기">' +
+        '<h2>할부 모아보기</h2>' +
+        '<span class="inst-head-right"><span class="hint">' + esc(hint) + '</span>' +
+        '<span class="inst-chev" aria-hidden="true">' + (open ? '▴' : '▾') + '</span></span></button>'
+      : '<div class="card-head"><h2>할부 모아보기</h2><span class="hint">' + esc(hint) + '</span></div>';
+    var summary = list.length
+      ? '<div class="inst-summary">' +
+        '<div class="inst-sum-left">진행 중 <b>' + list.length + '건</b></div>' +
+        '<div class="inst-sum-right">' +
+        '<div class="inst-sum-pill"><span class="inst-sum-label">월 합계</span> <b>' + C.won(monthlySum) + '원</b></div>' +
+        '<div class="inst-sum-pill total"><span class="inst-sum-label">남은 할부 총액</span> <b>' + C.won(remainSum) + '원</b></div>' +
+        '</div></div>'
+      : '';
     var rows = list.map(function (g) {
       return '<div class="inst-item">' +
         '<div class="inst-main"><b>' + esc(g.name) + '</b>' +
@@ -1969,10 +2001,11 @@
         '<div class="inst-sub">남은 ' + g.remainingCount + '회 · ' + C.won(g.remainingAmount) + '원</div>' +
         '</div>';
     }).join('');
-    return '<section class="card"><div class="card-head"><h2>할부 모아보기</h2>' +
-      '<span class="hint">진행 중인 할부만 보여 줘요 · ' + esc(C.parseYM(ym).month + '월 기준') + '</span></div>' +
-      (rows || '<div class="empty-note">진행 중인 할부가 없습니다. 지출을 넣을 때 할부 개월 수를 고르면 여기에 모여요.</div>') +
-      '</section>';
+    var body = list.length
+      ? (open ? '<div class="inst-list">' + rows + '</div>' : '')
+      : '<div class="empty-note">진행 중인 할부가 없습니다. 지출을 넣을 때 할부 개월 수를 고르면 여기에 모여요.</div>';
+    return '<section class="card inst-card' + (list.length && open ? ' inst-open' : '') + '">' +
+      head + summary + body + '</section>';
   }
 
   function viewCard() {
@@ -1992,6 +2025,7 @@
     var adjustSum = bills.reduce(function (s, b) { return s + b.bill.adjust; }, 0);
     var useSum = bills.reduce(function (s, b) { return s + b.thisUse; }, 0);
     var cutSum = prepaySum + adjustSum;
+    var allCardsOpen = cards.length > 0 && cards.every(function (c) { return !!ui.accOpen[c.id]; });
 
     return '<section class="card bill-summary"><div class="card-head">' +
       '<h2>카드 결제 (' + p.year + '년 ' + p.month + '월 기준)</h2>' +
@@ -2010,6 +2044,10 @@
       '</div>' +
       '<div class="tiny muted bill-note">※ 할부는 1회차가 결제한 달 사용액에 들어가고, 2회차부터는 카드 청구일 기준 그 달 사용액으로 잡혀 다음 달에 결제돼요. <b>＋ 선결제</b>는 통장에서 카드로 미리 넣는 돈이라 그 통장 잔액과 이 카드의 최종 출금 예정액에서 함께 빠져요. <b>＋ 청구할인·보정</b>은 통신비 할인처럼 실제 청구서에서 빠지는 금액을 적어 두는 곳이에요.</div>' +
       '</section>' +
+      (cards.length
+        ? '<div class="acc-toolbar card-toolbar"><span class="tiny muted">카드별 내역 (눌러서 펼치기/접기)</span>' +
+          '<button type="button" class="btn ghost sm" data-action="card-toggle-all">' + (allCardsOpen ? '모두 접기' : '모두 펼치기') + '</button></div>'
+        : '') +
       '<section class="acc-grid" data-drag-container="accounts">' + (bills.length
         ? bills.map(function (b) { return cardAccountHTML(b.acc); }).join('')
         : '<div class="card empty-note">카드를 추가해 보세요. 카드 이름을 실제 카드 이름(예: 국민카드)과 같게 두면 그 카드로 쓴 지출·고정지출이 자동으로 모여요.</div>') + '</section>' +
@@ -6033,9 +6071,23 @@
         break;
       }
       case 'acc-toggle-all': {
+        /* 통장만 대상 — 카드 탭의 접힘 상태는 건드리지 않습니다. */
         var bankIds = accountList().filter(function (a) { return a && a.kind !== 'card'; }).map(function (a) { return a.id; });
         var everyOpen = bankIds.length > 0 && bankIds.every(function (id) { return !!ui.accOpen[id]; });
         bankIds.forEach(function (id) { ui.accOpen[id] = !everyOpen; });
+        render();
+        break;
+      }
+      case 'card-toggle-all': {
+        /* v1.9.4 — 카드 탭의 카드들만 한꺼번에 펼치기/접기(통장 상태와 따로). */
+        var cardIds = accountList().filter(function (a) { return a && a.kind === 'card'; }).map(function (a) { return a.id; });
+        var allOpen = cardIds.length > 0 && cardIds.every(function (id) { return !!ui.accOpen[id]; });
+        cardIds.forEach(function (id) { ui.accOpen[id] = !allOpen; });
+        render();
+        break;
+      }
+      case 'inst-toggle': {
+        ui.instOpen = !ui.instOpen;
         render();
         break;
       }

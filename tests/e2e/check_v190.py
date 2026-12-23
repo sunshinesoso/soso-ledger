@@ -334,7 +334,7 @@ def desktop(browser):
     page.click('[data-action="open-settings"]')
     page.wait_for_timeout(350)
     sm = page.inner_text('#modalRoot')
-    check('설정에 버전 1.9.3', '버전 1.9.3' in sm, sm[-200:])
+    check('설정에 버전 1.9.4', '버전 1.9.4' in sm, sm[-200:])
     page.click('[data-action="close-modal"]')
     page.wait_for_timeout(150)
     page.click('.tab[data-tab="monthly"]')
@@ -437,7 +437,7 @@ def mobile(browser):
 
     page.click('[data-action="open-settings"]')
     page.wait_for_timeout(400)
-    check('모바일 설정 열림', '설정' in page.inner_text('#modalRoot') and '버전 1.9.3' in page.inner_text('#modalRoot'))
+    check('모바일 설정 열림', '설정' in page.inner_text('#modalRoot') and '버전 1.9.4' in page.inner_text('#modalRoot'))
     shot(page, 'v190_settings_mobile.png')
     page.click('[data-action="close-modal"]')
     page.wait_for_timeout(150)
